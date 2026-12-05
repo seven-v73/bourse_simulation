@@ -4,12 +4,16 @@ import bourse.reseau.Reseau;
 import bourse.commun.BanqueService;
 import bourse.commun.EtatCompte;
 import bourse.commun.EtatPortefeuille;
+import bourse.commun.Evolution;
 import bourse.commun.ExecutionOrdre;
 import bourse.commun.InfoTitre;
 import bourse.commun.ObservateurCompte;
 import bourse.commun.Operation;
+import bourse.commun.OrdreEnAttente;
 import bourse.commun.PositionInfo;
 import bourse.commun.Sens;
+import bourse.commun.SessionExpiree;
+import bourse.commun.TypeOrdre;
 
 import javax.swing.BorderFactory;
 import javax.swing.DefaultComboBoxModel;
@@ -38,10 +42,12 @@ import java.rmi.server.UnicastRemoteObject;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static bourse.gui.ModeleTable.Format.BADGE;
 import static bourse.gui.ModeleTable.Format.CODE;
@@ -56,12 +62,12 @@ import static bourse.gui.ModeleTable.flash;
 
 /**
  * Session d'un client connecté, affichée dans l'espace client : tableau de bord en temps
- * réel (rappel RMI), marché, historique (onglets de l'en-tête), et panneau d'ordres
- * toujours visible. Les opérations sur le compte se font sur place, sans fenêtre.
+ * réel (rappel RMI), marché, ordres et historique (onglets de l'en-tête), et panneau
+ * d'ordres toujours visible (au marché, à cours limité ou stop). Les opérations sur le compte se font sur place, sans fenêtre.
  */
 final class SessionClient extends JPanel {
 
-    private static final String[] ONGLETS = {"tableau", "marche", "historique"};
+    private static final String[] ONGLETS = {"tableau", "marche", "ordres"};
 
     private static final DateTimeFormatter HORODATAGE = DateTimeFormatter.ofPattern("dd/MM  HH:mm:ss");
 
@@ -102,13 +108,35 @@ final class SessionClient extends JPanel {
             col("Date", DISCRET, o -> HORODATAGE.format(o.date())),
             col("Opération", TEXTE, Operation::libelle),
             col("Montant", SIGNE_EUROS, Operation::montant));
-    private final ModeleTable<Operation> modeleRecentes = new ModeleTable<>(null,
-            col("Opération", TEXTE, Operation::libelle),
-            col("Montant", SIGNE_EUROS, Operation::montant));
+    private final GraphiqueEvolution evolution = new GraphiqueEvolution();
+    private final JLabel evolutionVariation = new JLabel(" ");
+
+    private static final DateTimeFormatter HEURE = DateTimeFormatter.ofPattern("dd/MM HH:mm");
+    private final ModeleTable<OrdreEnAttente> modeleAttente = new ModeleTable<>(o -> String.valueOf(o.id()),
+            col("N°", DISCRET, o -> "#" + o.id()),
+            col("Type", TEXTE, o -> o.type().libelle()),
+            col("Sens", TEXTE, o -> o.sens() == Sens.ACHAT ? "Achat" : "Vente"),
+            col("Titre", CODE, OrdreEnAttente::code),
+            col("Quantité", ENTIER, OrdreEnAttente::quantite),
+            col("Prix", EUROS, OrdreEnAttente::prix),
+            col("Cours actuel", EUROS, o -> {
+                InfoTitre t = historique.info(o.code());
+                return t == null ? null : t.cours();
+            }),
+            col("Portefeuille", DISCRET, OrdreEnAttente::portefeuille),
+            col("Placé le", DISCRET, o -> HEURE.format(o.creeLe())));
+    private final JTable tableAttente = modeleAttente.creerTable();
+    private final JButton annulerOrdre = Ui.boutonSecondaire("Annuler l'ordre", "croix");
+    private final JLabel attenteVide = Ui.discret("Aucun ordre en attente. Choisissez « Limite » ou « Stop » "
+            + "dans le panneau d'ordres pour en placer un.", 12.5f);
+    /** Ordres en attente connus au dernier état reçu, et ceux que l'on vient d'annuler soi-même. */
+    private Set<Long> ordresConnus;
+    private final Set<Long> annulesIci = new HashSet<>();
+    private int tics;
 
     private final PanneauMarche marche = new PanneauMarche(historique);
     private final Pages pages = new Pages();
-    private final Segmente onglets = new Segmente(new String[]{"Tableau de bord", "Marché", "Historique"},
+    private final Segmente onglets = new Segmente(new String[]{"Tableau de bord", "Marché", "Ordres"},
             Theme::accent, Theme::accent, Theme::accent);
     private final PastilleStatut direct = new PastilleStatut();
     private final JButton deconnexion = Ui.boutonSecondaire("Se déconnecter", "sortie");
@@ -117,7 +145,12 @@ final class SessionClient extends JPanel {
     private final Segmente sens = new Segmente(new String[]{"Acheter", "Vendre"}, Theme::boutonHausse, Theme::boutonBaisse);
     private final DefaultComboBoxModel<String> portefeuilles = new DefaultComboBoxModel<>();
     private final DefaultComboBoxModel<String> titres = new DefaultComboBoxModel<>();
+    private final Segmente type = new Segmente(new String[]{"Au marché", "Limite", "Stop"},
+            Theme::accent, Theme::accent, Theme::accent);
     private final JSpinner quantite = Ui.spinner(10, 1, 100_000_000, 1);
+    private final JLabel libellePrix = Ui.discret("Prix limite (€)", 12.5f);
+    private final JTextField prix = new JTextField();
+    private final JLabel noteOrdre = Ui.discret("Hors frais de courtage de la banque", 11.5f);
     private final JLabel recapCours = new JLabel("—");
     private final JLabel recapMontant = new JLabel("—");
     private final JLabel recapDispoLibelle = Ui.discret("Disponible", 12.5f);
@@ -142,7 +175,7 @@ final class SessionClient extends JPanel {
 
         pages.ajouter("tableau", pageTableauDeBord());
         pages.ajouter("marche", marche);
-        pages.ajouter("historique", pageHistorique());
+        pages.ajouter("ordres", pageOrdres());
         add(pages, BorderLayout.CENTER);
         add(colonneOrdres(), BorderLayout.EAST);
 
@@ -166,10 +199,15 @@ final class SessionClient extends JPanel {
             }
         });
         marche.surSelection(this::selectionnerTitre);
-        rafraichissement = new Timer(1000, e -> rafraichirCours());
+        rafraichissement = new Timer(1000, e -> {
+            rafraichirCours();
+            if (++tics % 10 == 0) {
+                rafraichirEvolution();
+            }
+        });
     }
 
-    /** Onglet affiché : tableau, marche ou historique. */
+    /** Onglet affiché : tableau, marche ou ordres. */
     String onglet() {
         return ONGLETS[onglets.choix()];
     }
@@ -189,8 +227,11 @@ final class SessionClient extends JPanel {
         switch (onglet()) {
             case "marche" -> ecran.entete("Marché", qui + "  —  cliquez sur un titre pour préparer l'ordre",
                     onglets, direct, deconnexion);
-            case "historique" -> ecran.entete("Historique", qui + "  —  mouvements du compte, du plus récent au plus ancien",
-                    onglets, direct, deconnexion);
+            case "ordres" -> {
+                int n = dernierEtat == null ? 0 : dernierEtat.ordres().size();
+                ecran.entete("Ordres", qui + "  —  " + (n == 0 ? "aucun ordre en attente" : n + " ordre(s) en attente")
+                        + " · mouvements du compte", onglets, direct, deconnexion);
+            }
             default -> ecran.entete("Tableau de bord", qui + "  —  vue d'ensemble de vos avoirs",
                     onglets, direct, deconnexion);
         }
@@ -211,12 +252,14 @@ final class SessionClient extends JPanel {
 
         repartition.setLibelleCentre("lignes");
         Surface carteRepartition = Surface.avecTitre("Répartition", "repartition", repartition);
-        JTable recentes = modeleRecentes.creerTable();
-        Ui.largeurs(recentes, 300, 110);
-        Surface carteRecentes = Surface.avecTitre("Activité récente", "historique", modeleRecentes.creerDefilement());
-        JPanel bas = Ui.transparent(new GridLayout(1, 2, 14, 0));
-        bas.add(carteRepartition);
-        bas.add(carteRecentes);
+        evolutionVariation.setFont(Theme.chiffres(12.5f));
+        Surface carteEvolution = new Surface(new BorderLayout(0, 10));
+        carteEvolution.add(Surface.entete("Évolution du patrimoine", "tendance", evolutionVariation), BorderLayout.NORTH);
+        carteEvolution.add(evolution, BorderLayout.CENTER);
+        JPanel bas = Ui.transparent(new BorderLayout(14, 0));
+        carteRepartition.setPreferredSize(new Dimension(380, 0));
+        bas.add(carteRepartition, BorderLayout.WEST);
+        bas.add(carteEvolution, BorderLayout.CENTER);
         bas.setPreferredSize(new Dimension(0, 270));
 
         JPanel milieu = Ui.transparent(new BorderLayout(0, 14));
@@ -229,10 +272,40 @@ final class SessionClient extends JPanel {
         return page;
     }
 
-    private JComponent pageHistorique() {
+    private JComponent pageOrdres() {
+        Ui.largeurs(tableAttente, 60, 70, 70, 70, 80, 95, 100, 110, 100);
+        tableAttente.getSelectionModel().addListSelectionListener(e -> majAnnulation());
+        annulerOrdre.addActionListener(e -> annulerSelection());
+        annulerOrdre.setEnabled(false);
+        Surface attente = new Surface(new BorderLayout(0, 10));
+        attente.add(Surface.entete("Ordres en attente", "sablier", annulerOrdre), BorderLayout.NORTH);
+        JPanel contenu = Ui.transparent(new java.awt.CardLayout());
+        contenu.add(modeleAttente.creerDefilement(), "liste");
+        contenu.add(attenteVide, "vide");
+        attente.add(contenu, BorderLayout.CENTER);
+        attente.setPreferredSize(new Dimension(0, 230));
+
         JTable t = modeleOperations.creerTable();
         Ui.largeurs(t, 150, 560, 140);
-        return Surface.avecTitre("Toutes les opérations", "historique", modeleOperations.creerDefilement());
+        JPanel page = Ui.transparent(new BorderLayout(0, 14));
+        page.add(attente, BorderLayout.NORTH);
+        page.add(Surface.avecTitre("Toutes les opérations", "historique", modeleOperations.creerDefilement()), BorderLayout.CENTER);
+        this.carteAttente = contenu;
+        return page;
+    }
+
+    private JPanel carteAttente;
+
+    private void majAttente(List<OrdreEnAttente> ordres) {
+        modeleAttente.setLignes(ordres);
+        ((java.awt.CardLayout) carteAttente.getLayout()).show(carteAttente, ordres.isEmpty() ? "vide" : "liste");
+        majAnnulation();
+    }
+
+    private void majAnnulation() {
+        int n = tableAttente.getSelectedRowCount();
+        annulerOrdre.setEnabled(n > 0);
+        annulerOrdre.setText(n > 1 ? "Annuler " + n + " ordres" : "Annuler l'ordre");
     }
 
     // ------------------------------------------------------------------ panneau d'ordres
@@ -247,7 +320,14 @@ final class SessionClient extends JPanel {
         c.insets = new Insets(0, 0, 12, 0);
         ordre.add(Surface.entete("Passer un ordre", "cible", null), c);
         c.gridy++;
+        c.insets = new Insets(0, 0, 8, 0);
+        sens.setPreferredSize(new Dimension(200, 40));
+        type.setPreferredSize(new Dimension(200, 34));
         ordre.add(sens, c);
+        c.gridy++;
+        c.insets = new Insets(0, 0, 12, 0);
+        type.setToolTipText("Au marché : exécution immédiate. Limite : à ce prix ou mieux. Stop : déclenché quand le cours atteint le seuil.");
+        ordre.add(type, c);
 
         JComboBox<String> comboTitres = new JComboBox<>(titres);
         comboTitres.setMaximumRowCount(12);
@@ -277,6 +357,35 @@ final class SessionClient extends JPanel {
         c.gridy++;
         c.insets = new Insets(-4, -6, 14, 0);
         ordre.add(puces, c);
+
+        prix.putClientProperty("JTextField.leadingIcon", Theme.icone("cible", 16));
+        prix.putClientProperty("JTextField.placeholderText", "Prix au centime");
+        prix.putClientProperty("FlatLaf.style", "margin: 6,8,6,8");
+        prix.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            @Override
+            public void insertUpdate(javax.swing.event.DocumentEvent e) {
+                majOrdre();
+            }
+
+            @Override
+            public void removeUpdate(javax.swing.event.DocumentEvent e) {
+                majOrdre();
+            }
+
+            @Override
+            public void changedUpdate(javax.swing.event.DocumentEvent e) {
+                majOrdre();
+            }
+        });
+        prix.addActionListener(e -> passerOrdre());
+        c.gridy++;
+        c.insets = new Insets(0, 0, 5, 0);
+        ordre.add(libellePrix, c);
+        c.gridy++;
+        c.insets = new Insets(0, 0, 14, 0);
+        ordre.add(prix, c);
+        libellePrix.setVisible(false);
+        prix.setVisible(false);
 
         JPanel recap = new JPanel(new GridLayout(3, 2, 0, 6)) {
             @Override
@@ -309,9 +418,8 @@ final class SessionClient extends JPanel {
         ordre.add(envoyer, c);
         c.gridy++;
         c.insets = new Insets(0, 0, 0, 0);
-        JLabel note = Ui.discret("Hors frais de courtage de la banque", 11.5f);
-        note.setHorizontalAlignment(JLabel.CENTER);
-        ordre.add(note, c);
+        noteOrdre.setHorizontalAlignment(JLabel.CENTER);
+        ordre.add(noteOrdre, c);
 
         envoyer.addActionListener(e -> passerOrdre());
         sens.surChangement(i -> {
@@ -319,6 +427,25 @@ final class SessionClient extends JPanel {
             JButton modele = Ui.boutonPrincipal("", null, couleur);
             envoyer.putClientProperty("FlatLaf.style", modele.getClientProperty("FlatLaf.style"));
             majOrdre();
+        });
+        type.surChangement(i -> {
+            boolean conditionnel = i > 0;
+            libellePrix.setText(i == 2 ? "Seuil de déclenchement (€)" : "Prix limite (€)");
+            libellePrix.setVisible(conditionnel);
+            prix.setVisible(conditionnel);
+            if (conditionnel && prix.getText().isBlank()) {
+                String code = codeSelectionne();
+                InfoTitre t = code == null ? null : historique.info(code);
+                if (t != null) {
+                    prix.setText(String.format(java.util.Locale.FRANCE, "%.2f", t.cours()));
+                }
+            }
+            ordre.revalidate();
+            majOrdre();
+            if (conditionnel) {
+                prix.requestFocusInWindow();
+                prix.selectAll();
+            }
         });
 
         Surface gestion = new Surface(new GridBagLayout());
@@ -394,13 +521,14 @@ final class SessionClient extends JPanel {
         Ui.enFond(this, () -> {
             souche = Reseau.exporter((ObservateurCompte) observateur);
             banque.abonner(jeton, souche);
-            return new Object[]{banque.historiques(), banque.consulterCompte(jeton)};
+            return new Object[]{banque.historiques(), banque.consulterCompte(jeton), banque.evolution(jeton)};
         }, r -> {
             @SuppressWarnings("unchecked")
             Map<String, double[]> h = (Map<String, double[]>) r[0];
             historique.charger(h);
             EtatCompte etat = (EtatCompte) r[1];
             appliquerEtat(etat);
+            appliquerEvolution((Evolution) r[2]);
             direct.setEtat("Temps réel", Theme::hausse, true);
             rafraichirCours();
             rafraichirOperations();
@@ -412,11 +540,38 @@ final class SessionClient extends JPanel {
             } else {
                 Toast.succes(this, "Bienvenue " + titulaire, "Votre compte est synchronisé en temps réel.");
             }
-        });
+        }, this::echec);
+    }
+
+    /** Erreur d'un appel : retour au formulaire si la session a expiré, sinon notification. */
+    private void echec(Throwable ex) {
+        if (ex instanceof SessionExpiree) {
+            ecran.sessionExpiree(ex.getMessage());
+        } else {
+            Ui.erreur(this, ex);
+        }
+    }
+
+    private void rafraichirEvolution() {
+        Ui.enFond(this, () -> banque.evolution(jeton), this::appliquerEvolution, this::echec);
+    }
+
+    private void appliquerEvolution(Evolution e) {
+        evolution.setEvolution(e);
+        double d = evolution.variation();
+        if (Double.isNaN(d)) {
+            evolutionVariation.setText(" ");
+        } else {
+            double depart = e.valeurs()[0];
+            evolutionVariation.setText((d >= 0 ? "▲ +" : "▼ ") + Ui.euros(d)
+                    + (depart > 0 ? "  (" + Ui.pourcent(d / depart * 100) + ")" : ""));
+            evolutionVariation.setForeground(Theme.couleur(d));
+        }
     }
 
     private void appliquerEtat(EtatCompte e) {
         dernierEtat = e;
+        suivreOrdres(e.ordres());
         if (Double.isNaN(valeurOuverture)) {
             valeurOuverture = e.valeurTotale();
         }
@@ -464,17 +619,61 @@ final class SessionClient extends JPanel {
         majOrdre();
     }
 
+    /**
+     * Compare les ordres en attente à ceux de l'état précédent : un ordre disparu sans que
+     * l'on l'ait annulé ici a été exécuté (ou annulé par la banque) ; l'historique dit lequel.
+     */
+    private void suivreOrdres(List<OrdreEnAttente> ordres) {
+        Set<Long> ids = new HashSet<>();
+        ordres.forEach(o -> ids.add(o.id()));
+        if (ordresConnus != null) {
+            Set<Long> disparus = new HashSet<>(ordresConnus);
+            disparus.removeAll(ids);
+            disparus.removeIf(annulesIci::remove);
+            if (!disparus.isEmpty()) {
+                rafraichirOperations(disparus);
+            }
+        }
+        ordresConnus = ids;
+        majAttente(ordres);
+        if (onglet().equals("ordres")) {
+            majEntete();
+        }
+    }
+
     private void rafraichirCompte() {
-        Ui.enFond(this, () -> banque.consulterCompte(jeton), this::appliquerEtat);
+        Ui.enFond(this, () -> banque.consulterCompte(jeton), this::appliquerEtat, this::echec);
     }
 
     private void rafraichirOperations() {
+        rafraichirOperations(Set.of());
+    }
+
+    /** Recharge l'historique ; annonce le sort des ordres conditionnels {@code disparus}. */
+    private void rafraichirOperations(Set<Long> disparus) {
         Ui.enFond(this, () -> banque.historique(jeton), ops -> {
             List<Operation> recentesDabord = new ArrayList<>(ops);
             Collections.reverse(recentesDabord);
             modeleOperations.setLignes(recentesDabord);
-            modeleRecentes.setLignes(recentesDabord.subList(0, Math.min(8, recentesDabord.size())));
-        });
+            for (long id : disparus) {
+                annoncer(id, recentesDabord);
+            }
+        }, this::echec);
+    }
+
+    private void annoncer(long id, List<Operation> recentesDabord) {
+        for (Operation op : recentesDabord) {
+            String l = op.libelle();
+            if (l.contains(" #" + id + "]")) {
+                Toast.succes(this, "Ordre #" + id + " exécuté", l.substring(l.indexOf(']') + 1).trim()
+                        + " · " + (op.montant() >= 0 ? "+" : "") + Ui.euros(op.montant()));
+                return;
+            }
+            if (l.startsWith("Ordre #" + id + " annulé")) {
+                Toast.erreur(this, "Ordre #" + id + " annulé par la banque", l.substring(l.indexOf(':') + 1).trim());
+                return;
+            }
+        }
     }
 
     private void rafraichirCours() {
@@ -497,6 +696,7 @@ final class SessionClient extends JPanel {
             }
             majOrdre();
         }, ex -> direct.setEtat("Hors ligne", Theme::baisse, false));
+        tableAttente.repaint();
     }
 
     private String codeSelectionne() {
@@ -530,21 +730,46 @@ final class SessionClient extends JPanel {
         InfoTitre t = code == null ? null : historique.info(code);
         long q = ((Number) quantite.getValue()).longValue();
         boolean achat = sens.choix() == 0;
-        envoyer.setText((achat ? "Acheter " : "Vendre ") + Ui.entier(q) + (code != null ? " " + code : ""));
+        int genre = type.choix();
+        String quoi = Ui.entier(q) + (code != null ? " " + code : "");
+        envoyer.setText(switch (genre) {
+            case 1 -> (achat ? "Placer : achat limite " : "Placer : vente limite ") + quoi;
+            case 2 -> (achat ? "Placer : achat stop " : "Placer : stop-loss ") + quoi;
+            default -> (achat ? "Acheter " : "Vendre ") + quoi;
+        });
+        noteOrdre.setText(switch (genre) {
+            case 1 -> achat ? "Exécuté dès que le prix tombe à la limite ou moins" : "Exécuté dès que le prix atteint la limite ou plus";
+            case 2 -> achat ? "Achat déclenché si le cours monte jusqu'au seuil" : "Vente déclenchée si le cours baisse jusqu'au seuil";
+            default -> "Hors frais de courtage de la banque";
+        });
         if (t == null) {
             return;
         }
+        double unitaire = t.cours();
+        double saisi = prixSaisi();
+        if (genre > 0 && saisi > 0) {
+            unitaire = saisi;
+        }
         recapCours.setText(Ui.euros(t.cours()));
-        recapMontant.setText(Ui.euros(t.cours() * q));
+        recapMontant.setText(Ui.euros(unitaire * q));
         if (achat) {
             recapDispoLibelle.setText("Liquidités disponibles");
             recapDispo.setText(dernierEtat == null ? "—" : Ui.euros(dernierEtat.liquidites()));
-            recapDispo.setForeground(dernierEtat != null && t.cours() * q > dernierEtat.liquidites() ? Theme.baisse() : Theme.texte());
+            recapDispo.setForeground(dernierEtat != null && unitaire * q > dernierEtat.liquidites() ? Theme.baisse() : Theme.texte());
         } else {
             long detenu = quantiteDetenue((String) portefeuilles.getSelectedItem(), t.code());
             recapDispoLibelle.setText("Détenu dans ce portefeuille");
             recapDispo.setText(Ui.entier(detenu) + " titres");
             recapDispo.setForeground(q > detenu ? Theme.baisse() : Theme.texte());
+        }
+    }
+
+    /** Prix saisi pour un ordre limite ou stop ; NaN s'il est vide ou invalide. */
+    private double prixSaisi() {
+        try {
+            return Double.parseDouble(prix.getText().replace(" ", "").replace("\u202f", "").replace("€", "").replace(',', '.'));
+        } catch (NumberFormatException e) {
+            return Double.NaN;
         }
     }
 
@@ -556,7 +781,8 @@ final class SessionClient extends JPanel {
         }
         long q;
         if (sens.choix() == 0) {
-            q = (long) (dernierEtat.liquidites() * 0.99 / t.cours()); // marge pour les frais
+            double unitaire = type.choix() > 0 && prixSaisi() > 0 ? prixSaisi() : t.cours();
+            q = (long) (dernierEtat.liquidites() * 0.99 / unitaire); // marge pour les frais
         } else {
             q = quantiteDetenue((String) portefeuilles.getSelectedItem(), t.code());
         }
@@ -573,6 +799,10 @@ final class SessionClient extends JPanel {
             return;
         }
         boolean achat = sens.choix() == 0;
+        if (type.choix() > 0) {
+            placerConditionnel(pf, code, achat ? Sens.ACHAT : Sens.VENTE, q, type.choix() == 1 ? TypeOrdre.LIMITE : TypeOrdre.STOP);
+            return;
+        }
         envoyer.setEnabled(false);
         Ui.enFond(this, () -> achat ? banque.acheter(jeton, pf, code, q) : banque.vendre(jeton, pf, code, q),
                 exec -> {
@@ -580,8 +810,53 @@ final class SessionClient extends JPanel {
                     ordreExecute(exec);
                 }, ex -> {
                     envoyer.setEnabled(true);
-                    Ui.erreur(this, ex);
+                    echec(ex);
                 });
+    }
+
+    private void placerConditionnel(String pf, String code, Sens s, long q, TypeOrdre t) {
+        double p = prixSaisi();
+        if (!(p > 0)) {
+            Toast.erreur(this, "Prix manquant", t == TypeOrdre.LIMITE ? "Indiquez le prix limite." : "Indiquez le seuil de déclenchement.");
+            prix.requestFocusInWindow();
+            return;
+        }
+        envoyer.setEnabled(false);
+        Ui.enFond(this, () -> banque.placerOrdre(jeton, pf, code, s, q, t, p), o -> {
+            envoyer.setEnabled(true);
+            Toast.info(this, "Ordre #" + o.id() + " en attente", o.description() + ". Suivi dans l'onglet Ordres.");
+            rafraichirCompte();
+        }, ex -> {
+            envoyer.setEnabled(true);
+            echec(ex);
+        });
+    }
+
+    private void annulerSelection() {
+        List<Long> ids = new ArrayList<>();
+        for (int l : tableAttente.getSelectedRows()) {
+            ids.add(modeleAttente.ligne(tableAttente.convertRowIndexToModel(l)).id());
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+        annulesIci.addAll(ids);
+        annulerOrdre.setEnabled(false);
+        Ui.enFond(this, () -> {
+            for (long id : ids) {
+                banque.annulerOrdre(jeton, id);
+            }
+            return null;
+        }, r -> {
+            Toast.info(this, ids.size() == 1 ? "Ordre #" + ids.get(0) + " annulé" : ids.size() + " ordres annulés",
+                    "Aucun frais n'est prélevé pour un ordre annulé.");
+            rafraichirCompte();
+            rafraichirOperations();
+        }, ex -> {
+            annulesIci.removeAll(ids);
+            rafraichirCompte();
+            echec(ex);
+        });
     }
 
     private void ordreExecute(ExecutionOrdre e) {
@@ -605,7 +880,7 @@ final class SessionClient extends JPanel {
             nomPortefeuille.setText("");
             Toast.info(this, "Portefeuille créé", "« " + nom + " » est prêt à recevoir des titres.");
             rafraichirCompte();
-        });
+        }, this::echec);
     }
 
     private void mouvementFonds(boolean depot) {
@@ -633,7 +908,7 @@ final class SessionClient extends JPanel {
             Toast.succes(this, depot ? "Dépôt effectué" : "Retrait effectué", Ui.euros(montant));
             rafraichirCompte();
             rafraichirOperations();
-        });
+        }, this::echec);
     }
 
     /** Fin de session : désabonnement et déconnexion côté banque. */

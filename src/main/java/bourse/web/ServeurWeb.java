@@ -7,7 +7,12 @@ import bourse.commun.ExecutionOrdre;
 import bourse.commun.InfoTitre;
 import bourse.commun.ObservateurCompte;
 import bourse.commun.ObservateurCours;
+import bourse.commun.Evolution;
 import bourse.commun.Operation;
+import bourse.commun.OrdreEnAttente;
+import bourse.commun.Sens;
+import bourse.commun.SessionExpiree;
+import bourse.commun.TypeOrdre;
 import bourse.commun.PositionInfo;
 import bourse.serveur.Banque;
 import bourse.serveur.Marche;
@@ -54,6 +59,11 @@ public final class ServeurWeb {
             "json", "application/json; charset=utf-8");
 
     private final HttpServer http;
+    /** Serveur HTTPS optionnel, sur les mêmes routes (null : HTTP seulement). */
+    private volatile com.sun.net.httpserver.HttpsServer https;
+    /** Mode « obligatoire » : toute requête HTTP est redirigée vers HTTPS. */
+    private volatile boolean rediriger;
+    private final java.util.concurrent.ExecutorService executeur;
     private final Marche marche;
     private final Map<String, Banque> banques = new LinkedHashMap<>();
     /** Adresses des appareils déjà vus : chaque nouvel appareil est signalé une fois dans le journal. */
@@ -69,11 +79,57 @@ public final class ServeurWeb {
         http = HttpServer.create(new InetSocketAddress(port), 0);
         http.createContext("/api/", this::api);
         http.createContext("/", this::fichier);
-        http.setExecutor(Executors.newCachedThreadPool(r -> {
+        executeur = Executors.newCachedThreadPool(r -> {
             Thread t = new Thread(r, "web");
             t.setDaemon(true);
             return t;
-        }));
+        });
+        http.setExecutor(executeur);
+    }
+
+    /**
+     * Ouvre aussi l'interface en HTTPS, sur les mêmes routes et les mêmes sessions.
+     *
+     * @param redirigerHttp vrai : les requêtes HTTP reçoivent une redirection vers HTTPS
+     * @return le port HTTPS
+     */
+    public int activerHttps(int port, javax.net.ssl.SSLContext contexte, boolean redirigerHttp) throws IOException {
+        com.sun.net.httpserver.HttpsServer s = com.sun.net.httpserver.HttpsServer.create(new InetSocketAddress(port), 0);
+        s.setHttpsConfigurator(new com.sun.net.httpserver.HttpsConfigurator(contexte));
+        s.createContext("/api/", this::api);
+        s.createContext("/", this::fichier);
+        s.setExecutor(executeur);
+        s.start();
+        https = s;
+        rediriger = redirigerHttp;
+        return s.getAddress().getPort();
+    }
+
+    /** Port HTTPS, ou 0 si HTTPS n'est pas actif. */
+    public int portHttps() {
+        com.sun.net.httpserver.HttpsServer s = https;
+        return s == null ? 0 : s.getAddress().getPort();
+    }
+
+    /** En mode obligatoire, renvoie une requête HTTP vers son équivalent HTTPS. */
+    private boolean redirige(HttpExchange ex) throws IOException {
+        if (!rediriger || ex instanceof com.sun.net.httpserver.HttpsExchange) {
+            return false;
+        }
+        try {
+            String hote = ex.getRequestHeaders().getFirst("Host");
+            hote = hote == null ? ex.getLocalAddress().getAddress().getHostAddress() : hote.replaceFirst(":\\d+$", "");
+            if (!hote.matches("[A-Za-z0-9.\\-]+|\\[[0-9a-fA-F:]+\\]")) {
+                hote = ex.getLocalAddress().getAddress().getHostAddress();
+            }
+            String cible = "https://" + hote + ":" + portHttps() + ex.getRequestURI().getRawPath()
+                    + (ex.getRequestURI().getRawQuery() == null ? "" : "?" + ex.getRequestURI().getRawQuery());
+            ex.getResponseHeaders().set("Location", cible);
+            ex.sendResponseHeaders(308, -1);
+        } finally {
+            ex.close();
+        }
+        return true;
     }
 
     /** Démarre l'interface web sur toutes les interfaces, au port donné. */
@@ -89,11 +145,17 @@ public final class ServeurWeb {
 
     public void arreter() {
         http.stop(0);
+        if (https != null) {
+            https.stop(0);
+        }
     }
 
     // ------------------------------------------------------------------ fichiers statiques
 
     private void fichier(HttpExchange ex) throws IOException {
+        if (redirige(ex)) {
+            return;
+        }
         signalerAppareil(ex);
         try {
             String chemin = ex.getRequestURI().getPath();
@@ -153,6 +215,9 @@ public final class ServeurWeb {
     }
 
     private void api(HttpExchange ex) throws IOException {
+        if (redirige(ex)) {
+            return;
+        }
         String route = ex.getRequestMethod() + " " + ex.getRequestURI().getPath().substring("/api".length());
         if (route.equals("GET /flux")) {
             flux(ex);
@@ -196,11 +261,11 @@ public final class ServeurWeb {
                 return marche.historiques();
             case "POST /connexion": {
                 Banque b = banque(p.get("banque"));
-                return session(b, b.connecter(p.get("identifiant"), p.get("motDePasse")));
+                return session(b, b.connecterDepuis(p.get("identifiant"), p.get("motDePasse"), adresse(ex)));
             }
             case "POST /inscription": {
                 Banque b = banque(p.get("banque"));
-                return session(b, b.inscrire(p.get("identifiant"), p.get("nom"), p.get("motDePasse")));
+                return session(b, b.inscrireDepuis(p.get("identifiant"), p.get("nom"), p.get("motDePasse"), adresse(ex)));
             }
             default:
                 break;
@@ -211,6 +276,16 @@ public final class ServeurWeb {
         if (b == null) {
             throw new ErreurHttp(401, "Session expirée : reconnectez-vous.");
         }
+        try {
+            return traiterConnecte(route, p, b, jeton);
+        } catch (SessionExpiree e) {
+            sessions.remove(jeton);
+            throw new ErreurHttp(401, e.getMessage());
+        }
+    }
+
+    private Object traiterConnecte(String route, Map<String, String> p, Banque b, String jeton)
+            throws ErreurHttp, BourseException {
         switch (route) {
             case "POST /deconnexion":
                 sessions.remove(jeton);
@@ -230,12 +305,35 @@ public final class ServeurWeb {
             case "POST /ordre": {
                 long quantite = entier(p.get("quantite"));
                 String pf = p.getOrDefault("portefeuille", "");
+                String type = p.getOrDefault("type", "MARCHE").toUpperCase();
+                if (!type.equals("MARCHE")) {
+                    TypeOrdre t;
+                    try {
+                        t = TypeOrdre.valueOf(type);
+                    } catch (IllegalArgumentException ex) {
+                        throw new ErreurHttp(400, "Type d'ordre inconnu : " + type);
+                    }
+                    Sens sens = "VENTE".equalsIgnoreCase(p.get("sens")) ? Sens.VENTE : Sens.ACHAT;
+                    OrdreEnAttente o = b.placerOrdre(jeton, pf, p.get("code"), sens, quantite, t, montant(p.get("prix")));
+                    return Json.objet("enAttente", true, "ordre", ordre(o));
+                }
                 ExecutionOrdre e = "VENTE".equalsIgnoreCase(p.get("sens"))
                         ? b.vendre(jeton, pf, p.get("code"), quantite)
                         : b.acheter(jeton, pf, p.get("code"), quantite);
                 return Json.objet("code", e.code(), "sens", e.sens().name(), "quantite", e.quantite(),
                         "prix", e.prixUnitaire(), "frais", e.frais(), "montantNet", e.montantNet(),
                         "coursAvant", e.coursAvant(), "coursApres", e.coursApres(), "impact", e.impactPourcent());
+            }
+            case "POST /annuler":
+                b.annulerOrdre(jeton, entier(p.get("id")));
+                return compte(b.consulterCompte(jeton));
+            case "GET /evolution": {
+                Evolution ev = b.evolution(jeton);
+                List<Object> instants = new ArrayList<>();
+                for (long t : ev.instants()) {
+                    instants.add(t);
+                }
+                return Json.objet("instants", instants, "valeurs", ev.valeurs());
             }
             case "POST /depot":
                 b.deposer(jeton, montant(p.get("montant")));
@@ -260,9 +358,17 @@ public final class ServeurWeb {
     }
 
     private Object session(Banque b, String jeton) throws BourseException {
+        if (sessions.size() > 200) {
+            sessions.entrySet().removeIf(e -> !e.getValue().sessionActive(e.getKey())); // sessions expirées
+        }
         sessions.put(jeton, b);
         EtatCompte etat = b.consulterCompte(jeton);
         return Json.objet("jeton", jeton, "banque", b.getNom(), "titulaire", etat.titulaire());
+    }
+
+    /** Adresse IP de l'appareil, pour freiner les essais de mots de passe venant d'une même machine. */
+    private static String adresse(HttpExchange ex) {
+        return ex.getRemoteAddress().getAddress().getHostAddress();
     }
 
     private static String jeton(HttpExchange ex, Map<String, String> p) {
@@ -383,9 +489,19 @@ public final class ServeurWeb {
             plusValue += pf.plusValue();
             pfs.add(Json.objet("nom", pf.nom(), "valeur", pf.valeur(), "positions", lignes));
         }
+        List<Object> ordres = new ArrayList<>();
+        for (OrdreEnAttente o : e.ordres()) {
+            ordres.add(ordre(o));
+        }
         return Json.objet("titulaire", e.titulaire(), "etablissement", e.etablissement(),
                 "liquidites", e.liquidites(), "valeurTitres", e.valeurTitres(), "valeurTotale", e.valeurTotale(),
-                "plusValue", plusValue, "portefeuilles", pfs);
+                "plusValue", plusValue, "portefeuilles", pfs, "ordres", ordres);
+    }
+
+    private static Object ordre(OrdreEnAttente o) {
+        return Json.objet("id", o.id(), "type", o.type().name(), "sens", o.sens().name(), "code", o.code(),
+                "quantite", o.quantite(), "prix", o.prix(), "portefeuille", o.portefeuille(),
+                "description", o.description(), "creeLe", o.creeLe().toString());
     }
 
     // ------------------------------------------------------------------ HTTP
@@ -420,9 +536,20 @@ public final class ServeurWeb {
         envoyer(ex, statut, "application/json; charset=utf-8", Json.ecrire(valeur).getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Politique de sécurité du contenu : seuls les scripts, styles et images servis par
+     * Cotalis sont autorisés (aucun script en ligne ni externe), et la page ne peut pas
+     * être affichée dans un cadre d'un autre site.
+     */
+    static final String POLITIQUE = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            + "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
     private static void envoyer(HttpExchange ex, int statut, String type, byte[] corps) throws IOException {
         ex.getResponseHeaders().set("Content-Type", type);
         ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        ex.getResponseHeaders().set("Content-Security-Policy", POLITIQUE);
+        ex.getResponseHeaders().set("X-Frame-Options", "DENY");
+        ex.getResponseHeaders().set("Referrer-Policy", "no-referrer");
         ex.sendResponseHeaders(statut, corps.length == 0 ? -1 : corps.length);
         if (corps.length > 0) {
             try (OutputStream out = ex.getResponseBody()) {

@@ -15,7 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -33,12 +32,18 @@ public class Marche extends UnicastRemoteObject implements BourseService {
 
     /** Frais institutionnels des gros porteurs. */
     private static final double FRAIS_GROS_PORTEUR = 0.0005;
+    /** Capital d'ouverture d'un compte de gros porteur, en euros. */
+    public static final double CAPITAL_MIN = 100_000;
+    public static final double CAPITAL_MAX = 100_000_000;
+    /** Quantité maximale d'un ordre (évite tout dépassement de capacité dans les calculs). */
+    static final long QUANTITE_MAX = 100_000_000;
 
     private final Map<String, Titre> titres = new LinkedHashMap<>();
     private final List<EcouteurMarche> ecouteurs = new CopyOnWriteArrayList<>();
     private final List<ObservateurCours> observateurs = new CopyOnWriteArrayList<>();
     private final Map<String, Compte> grosPorteurs = new ConcurrentHashMap<>();
-    private final Map<String, Compte> sessionsGrosPorteurs = new ConcurrentHashMap<>();
+    private final Sessions<Compte> sessionsGrosPorteurs = new Sessions<>();
+    private final Limiteur tentatives = Limiteur.connexions();
 
     private final ScheduledExecutorService cotation = Executors.newSingleThreadScheduledExecutor(
             r -> demon(r, "cotation"));
@@ -151,7 +156,7 @@ public class Marche extends UnicastRemoteObject implements BourseService {
                     synchronized (c) {
                         long q = c.quantiteTotale(o.getCode());
                         if (q > 0) {
-                            c.crediter(q * o.coupon(), "Coupon " + o.getCode() + " x" + q);
+                            c.crediter(Centimes.de(q * o.coupon()), "Coupon " + o.getCode() + " x" + q);
                             c.enregistrer();
                         }
                     }
@@ -186,13 +191,22 @@ public class Marche extends UnicastRemoteObject implements BourseService {
     }
 
     /**
-     * Exécute un ordre pour le compte donné, de façon atomique pour ce compte :
+     * Exécute un ordre au marché pour le compte donné, de façon atomique pour ce compte :
      * vérification de la provision ou des titres, exécution sur le marché, frais,
-     * mise à jour des liquidités et du portefeuille.
+     * mise à jour des liquidités et du portefeuille. Tous les montants sont en centimes ;
+     * le contrôle des fonds se fait au prix définitif, avant que le cours ne bouge.
+     *
+     * @param fraisMin frais minimaux en euros
+     * @param limite   prix unitaire à ne pas dépasser (achat) ou à atteindre (vente), null pour aucun
+     * @param origine  préfixe du libellé de l'opération (« [Limite #3] »), null pour aucun
      */
-    ExecutionOrdre passerOrdre(Compte compte, String nomPortefeuille, String code, Sens sens,
-                               long quantite, double tauxFrais, double fraisMin) throws BourseException {
+    ExecutionOrdre passerOrdre(Compte compte, String nomPortefeuille, String code, Sens sens, long quantite,
+                               double tauxFrais, double fraisMin, Double limite, String origine) throws BourseException {
         Titre titre = titreExistant(code);
+        if (quantite <= 0 || quantite > QUANTITE_MAX) {
+            throw new BourseException(String.format("La quantité doit être comprise entre 1 et %,d.", QUANTITE_MAX));
+        }
+        long fraisMinCentimes = Centimes.de(fraisMin);
         ExecutionOrdre exec;
         synchronized (compte) {
             Portefeuille pf = compte.portefeuille(nomPortefeuille);
@@ -200,32 +214,45 @@ public class Marche extends UnicastRemoteObject implements BourseService {
                 throw new BourseException(String.format("Titres insuffisants : %d %s dans « %s ».",
                         pf.quantite(titre.getCode()), titre.getCode(), pf.getNom()));
             }
-            double budget = sens == Sens.ACHAT
-                    ? (compte.getLiquidites() - fraisMin) / (1 + tauxFrais)
-                    : Double.MAX_VALUE;
+            long[] montants = new long[2]; // {brut, frais} en centimes, fixés par la validation
             double[] r;
             try {
-                r = titre.executer(sens, quantite, budget);
+                r = titre.executer(sens, quantite, prix -> {
+                    if (limite != null && (sens == Sens.ACHAT ? prix > limite + 1e-9 : prix < limite - 1e-9)) {
+                        throw new Titre.ExecutionRefusee(String.format("Limite non atteinte : %.2f € contre %.2f € demandés.",
+                                prix, limite));
+                    }
+                    long brut = Centimes.de(prix) * quantite;
+                    long frais = Math.max(fraisMinCentimes, Math.round(brut * tauxFrais));
+                    if (sens == Sens.ACHAT && brut + frais > compte.liquidites()) {
+                        throw new Titre.ExecutionRefusee(String.format(
+                                "Fonds insuffisants : %.2f € nécessaires frais compris (prix moyen estimé %.2f €).",
+                                Centimes.euros(brut + frais), prix));
+                    }
+                    montants[0] = brut;
+                    montants[1] = sens == Sens.VENTE ? Math.min(frais, brut) : frais;
+                });
             } catch (Titre.ExecutionRefusee e) {
                 throw new BourseException(e.getMessage());
             }
             double prix = r[0];
-            double brut = prix * quantite;
-            double frais = Math.max(fraisMin, brut * tauxFrais);
-            String libelle = String.format("%s %d %s à %.4f € (%s)",
+            long brut = montants[0];
+            long frais = montants[1];
+            String libelle = String.format(java.util.Locale.FRANCE, "%s%s %d %s à %.2f € (%s)",
+                    origine == null ? "" : origine + " ",
                     sens == Sens.ACHAT ? "Achat" : "Vente", quantite, titre.getCode(), prix, pf.getNom());
             if (sens == Sens.ACHAT) {
-                compte.debiter(brut + frais, libelle);
-                pf.ajouter(titre.getCode(), quantite, (brut + frais) / quantite);
+                compte.debiter(brut + frais, libelle); // ne peut plus échouer : vérifié sous le verrou du titre
+                pf.ajouter(titre.getCode(), quantite, Centimes.euros(brut + frais) / quantite);
             } else {
-                frais = Math.min(frais, brut);
                 pf.retirer(titre.getCode(), quantite);
                 compte.crediter(brut - frais, libelle);
             }
-            exec = new ExecutionOrdre(titre.getCode(), sens, quantite, prix, frais, r[1], r[2]);
+            exec = new ExecutionOrdre(titre.getCode(), sens, quantite, prix, Centimes.euros(frais), r[1], r[2]);
             compte.enregistrer();
             compte.enregistrerOrdre(exec);
         }
+        compte.attendreEnregistrement(); // l'ordre n'est confirmé qu'une fois écrit en base
         diffuser();
         return exec;
     }
@@ -256,43 +283,76 @@ public class Marche extends UnicastRemoteObject implements BourseService {
     }
 
     @Override
-    public String connecterGrosPorteur(String nom, double capitalInitial) throws BourseException {
-        if (nom == null || nom.isBlank()) {
-            throw new BourseException("Nom de gros porteur vide.");
+    public String connecterGrosPorteur(String nom, String motDePasse, double capitalInitial) throws BourseException {
+        String n = nom == null ? "" : nom.trim();
+        if (n.length() < 2 || n.length() > 60) {
+            throw new BourseException("Nom de gros porteur : 2 à 60 caractères.");
         }
-        if (capitalInitial < 0) {
-            throw new BourseException("Capital négatif.");
-        }
-        Compte compte = grosPorteurs.computeIfAbsent(nom, n -> {
-            Compte c = new Compte(n);
-            synchronized (c) {
-                c.crediter(capitalInitial, "Apport initial");
-                Persistance p = persistance;
-                if (p != null) {
-                    p.inscrire(c, Persistance.GROS_PORTEUR, Persistance.ETABLISSEMENT_MARCHE, n);
-                }
+        String cle = "porteur:" + n.toLowerCase();
+        tentatives.verifier(cle);
+        Compte compte = grosPorteurs.get(n);
+        if (compte == null) {
+            MotDePasse.verifierRobustesse(motDePasse);
+            if (!Double.isFinite(capitalInitial) || capitalInitial < CAPITAL_MIN || capitalInitial > CAPITAL_MAX) {
+                throw new BourseException(String.format(java.util.Locale.FRANCE,
+                        "Capital initial : entre %,.0f € et %,.0f €.", CAPITAL_MIN, CAPITAL_MAX));
             }
-            System.out.printf("[Marché] Nouveau gros porteur « %s » avec %.0f €%n", n, capitalInitial);
-            return c;
-        });
-        String jeton = UUID.randomUUID().toString();
-        sessionsGrosPorteurs.put(jeton, compte);
-        return jeton;
+            boolean[] cree = new boolean[1];
+            compte = grosPorteurs.computeIfAbsent(n, k -> {
+                Compte c = new Compte(k);
+                synchronized (c) {
+                    c.restaurerAcces(MotDePasse.creer(motDePasse));
+                    c.crediter(Centimes.de(capitalInitial), "Apport initial");
+                    Persistance p = persistance;
+                    if (p != null) {
+                        p.inscrire(c, Persistance.GROS_PORTEUR, Persistance.ETABLISSEMENT_MARCHE, k);
+                    }
+                }
+                cree[0] = true;
+                System.out.printf("[Marché] Nouveau gros porteur « %s » avec %.0f €%n", k, capitalInitial);
+                return c;
+            });
+            if (cree[0]) {
+                compte.attendreEnregistrement();
+                return sessionsGrosPorteurs.ouvrir(compte);
+            }
+        }
+        MotDePasse.Empreinte acces;
+        synchronized (compte) {
+            acces = compte.acces();
+        }
+        if (acces == null) {
+            // Compte créé par une ancienne version, sans mot de passe : la première connexion le protège.
+            MotDePasse.verifierRobustesse(motDePasse);
+            synchronized (compte) {
+                if (!compte.aUnMotDePasse()) {
+                    compte.definirMotDePasse(motDePasse);
+                    System.out.printf("[Marché] Mot de passe défini pour le gros porteur « %s »%n", n);
+                }
+                acces = compte.acces();
+            }
+        }
+        if (!acces.verifier(motDePasse)) { // hachage hors verrou : les ordres du compte ne sont pas bloqués
+            tentatives.echec(cle);
+            throw new BourseException("Nom ou mot de passe incorrect.");
+        }
+        tentatives.succes(cle);
+        synchronized (compte) {
+            compte.renforcerSiBesoin(motDePasse);
+        }
+        return sessionsGrosPorteurs.ouvrir(compte);
     }
 
     private Compte compteGrosPorteurParJeton(String jeton) throws BourseException {
-        Compte c = jeton == null ? null : sessionsGrosPorteurs.get(jeton);
-        if (c == null) {
-            throw new BourseException("Session de gros porteur invalide.");
-        }
-        return c;
+        return sessionsGrosPorteurs.valider(jeton);
     }
 
     @Override
     public ExecutionOrdre ordreGrosPorteur(String jeton, String code, Sens sens, long quantite)
             throws BourseException {
         Compte c = compteGrosPorteurParJeton(jeton);
-        ExecutionOrdre e = passerOrdre(c, Compte.PORTEFEUILLE_PRINCIPAL, code, sens, quantite, FRAIS_GROS_PORTEUR, 0);
+        ExecutionOrdre e = passerOrdre(c, Compte.PORTEFEUILLE_PRINCIPAL, code, sens, quantite, FRAIS_GROS_PORTEUR, 0,
+                null, null);
         System.out.printf("[Marché] Gros porteur %s : %s %d %s, cours %.2f -> %.2f (%+.2f %%)%n",
                 c.getTitulaire(), sens, quantite, e.code(), e.coursAvant(), e.coursApres(), e.impactPourcent());
         return e;

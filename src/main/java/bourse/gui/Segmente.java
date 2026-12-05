@@ -80,6 +80,15 @@ final class Segmente extends JComponent {
         return new Dimension(Math.max(240, options.length * (plusLong + 32) + 8), 40);
     }
 
+    /** Jamais écrasé en hauteur, même quand le conteneur manque de largeur. */
+    @Override
+    public Dimension getMinimumSize() {
+        if (isMinimumSizeSet()) {
+            return super.getMinimumSize();
+        }
+        return new Dimension(options.length * 48, getPreferredSize().height);
+    }
+
     @Override
     protected void paintComponent(Graphics g0) {
         Graphics2D g = (Graphics2D) g0.create();

@@ -2,6 +2,9 @@ package bourse.serveur;
 
 import bourse.commun.ExecutionOrdre;
 import bourse.commun.Operation;
+import bourse.commun.OrdreEnAttente;
+import bourse.commun.Sens;
+import bourse.commun.TypeOrdre;
 
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -24,11 +27,13 @@ import java.util.concurrent.TimeUnit;
  * portefeuilles, positions, opérations, ordres exécutés, et état des titres avec
  * l'historique de leurs cours.
  *
- * <p>Les écritures sont asynchrones et passent toutes par un fil unique : un ordre
- * n'attend jamais le disque, et l'ordre des écritures est celui des opérations.
+ * <p>Les écritures passent toutes par un fil unique, dans l'ordre des opérations.
  * L'état d'un compte est copié sous son verrou ({@link Compte#instantane()}), puis
- * écrit dans une transaction. Le rechargement, lui, se fait au démarrage, avant
- * l'ouverture du marché.
+ * écrit dans une transaction. Les opérations sur les comptes (ordres, dépôts...) ne sont
+ * confirmées à l'utilisateur qu'une fois écrites ({@link #synchroniser()}), hors de tout
+ * verrou ; les cours, eux, sont écrits sans attente. Les montants sont stockés en
+ * DECIMAL, exacts au centime. Le rechargement se fait au démarrage, avant l'ouverture
+ * du marché.
  */
 public final class Persistance implements AutoCloseable {
 
@@ -49,7 +54,8 @@ public final class Persistance implements AutoCloseable {
             titulaire     VARCHAR(120) NOT NULL,
             sel           VARBINARY(16),
             empreinte     VARBINARY(32),
-            liquidites    DOUBLE PRECISION NOT NULL DEFAULT 0,
+            iterations    INT,
+            liquidites    DECIMAL(19, 2) NOT NULL DEFAULT 0,
             cree_le       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             CONSTRAINT compte_unique UNIQUE (nature, etablissement, identifiant)
         )""",
@@ -76,7 +82,7 @@ public final class Persistance implements AutoCloseable {
             compte_id      BIGINT       NOT NULL REFERENCES compte (id) ON DELETE CASCADE,
             date_operation TIMESTAMP    NOT NULL,
             libelle        VARCHAR(255) NOT NULL,
-            montant        DOUBLE PRECISION NOT NULL
+            montant        DECIMAL(19, 2) NOT NULL
         )""",
         "CREATE INDEX IF NOT EXISTS operation_compte_idx ON operation_compte (compte_id, id)",
         """
@@ -87,8 +93,8 @@ public final class Persistance implements AutoCloseable {
             code        VARCHAR(12) NOT NULL,
             sens        VARCHAR(6)  NOT NULL,
             quantite    BIGINT      NOT NULL,
-            prix        DOUBLE PRECISION NOT NULL,
-            frais       DOUBLE PRECISION NOT NULL,
+            prix        DECIMAL(19, 2) NOT NULL,
+            frais       DECIMAL(19, 2) NOT NULL,
             cours_avant DOUBLE PRECISION NOT NULL,
             cours_apres DOUBLE PRECISION NOT NULL
         )""",
@@ -106,7 +112,32 @@ public final class Persistance implements AutoCloseable {
             pas   BIGINT      NOT NULL,
             cours DOUBLE PRECISION NOT NULL,
             PRIMARY KEY (code, pas)
-        )"""
+        )""",
+        """
+        CREATE TABLE IF NOT EXISTS ordre_attente (
+            id           BIGINT PRIMARY KEY,
+            compte_id    BIGINT         NOT NULL REFERENCES compte (id) ON DELETE CASCADE,
+            type_ordre   VARCHAR(8)     NOT NULL,
+            sens         VARCHAR(6)     NOT NULL,
+            code         VARCHAR(12)    NOT NULL,
+            quantite     BIGINT         NOT NULL,
+            prix         DECIMAL(19, 2) NOT NULL,
+            portefeuille VARCHAR(60)    NOT NULL,
+            cree_le      TIMESTAMP      NOT NULL
+        )""",
+        """
+        CREATE TABLE IF NOT EXISTS valeur_historique (
+            compte_id BIGINT         NOT NULL REFERENCES compte (id) ON DELETE CASCADE,
+            instant   TIMESTAMP      NOT NULL,
+            valeur    DECIMAL(19, 2) NOT NULL,
+            PRIMARY KEY (compte_id, instant)
+        )""",
+        // Bases créées par les versions précédentes : montants en DECIMAL, nombre d'itérations PBKDF2.
+        "ALTER TABLE compte ADD COLUMN IF NOT EXISTS iterations INT",
+        "ALTER TABLE compte ALTER COLUMN liquidites SET DATA TYPE DECIMAL(19, 2)",
+        "ALTER TABLE operation_compte ALTER COLUMN montant SET DATA TYPE DECIMAL(19, 2)",
+        "ALTER TABLE ordre ALTER COLUMN prix SET DATA TYPE DECIMAL(19, 2)",
+        "ALTER TABLE ordre ALTER COLUMN frais SET DATA TYPE DECIMAL(19, 2)"
     };
 
     private final Connection cx;
@@ -140,7 +171,8 @@ public final class Persistance implements AutoCloseable {
             System.setProperty("h2.bindAddress", "127.0.0.1");
         }
         Path base = dossier.toAbsolutePath().resolve("cotalis");
-        return new Persistance("jdbc:h2:" + base + ";AUTO_SERVER=TRUE", base + ".mv.db");
+        // WRITE_DELAY=0 : chaque transaction validée est écrite aussitôt (rien de perdu si le processus s'arrête net).
+        return new Persistance("jdbc:h2:" + base + ";AUTO_SERVER=TRUE;WRITE_DELAY=0", base + ".mv.db");
     }
 
     public String description() {
@@ -197,18 +229,23 @@ public final class Persistance implements AutoCloseable {
     public int restaurerBanque(Banque banque) throws SQLException {
         int n = 0;
         try (PreparedStatement ps = cx.prepareStatement(
-                "SELECT id, identifiant, titulaire, sel, empreinte, liquidites FROM compte "
+                "SELECT id, identifiant, titulaire, sel, empreinte, iterations, liquidites FROM compte "
                         + "WHERE nature = ? AND etablissement = ? ORDER BY id")) {
             ps.setString(1, CLIENT);
             ps.setString(2, banque.getNom());
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    Client c = new Client(rs.getString(2), rs.getString(3), rs.getBytes(4), rs.getBytes(5));
-                    remplir(c, rs.getLong(1), rs.getDouble(6));
+                    Client c = new Client(rs.getString(2), rs.getString(3), empreinte(rs, 4));
+                    remplir(c, rs.getLong(1), Centimes.depuis(rs.getBigDecimal(7)));
                     banque.ajouterClientRestaure(c);
                     n++;
                 }
             }
+        }
+        try (Statement st = cx.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COALESCE(MAX(id), 0) FROM ordre_attente")) {
+            rs.next();
+            Banque.reprendreNumerotation(rs.getLong(1));
         }
         return n;
     }
@@ -217,12 +254,16 @@ public final class Persistance implements AutoCloseable {
     public int restaurerGrosPorteurs(Marche marche) throws SQLException {
         int n = 0;
         try (PreparedStatement ps = cx.prepareStatement(
-                "SELECT id, identifiant, liquidites FROM compte WHERE nature = ? ORDER BY id")) {
+                "SELECT id, identifiant, sel, empreinte, iterations, liquidites FROM compte WHERE nature = ? ORDER BY id")) {
             ps.setString(1, GROS_PORTEUR);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     Compte c = new Compte(rs.getString(2));
-                    remplir(c, rs.getLong(1), rs.getDouble(3));
+                    MotDePasse.Empreinte acces = empreinte(rs, 3);
+                    if (acces != null) {
+                        c.restaurerAcces(acces);
+                    }
+                    remplir(c, rs.getLong(1), Centimes.depuis(rs.getBigDecimal(6)));
                     marche.ajouterGrosPorteurRestaure(c);
                     n++;
                 }
@@ -231,14 +272,23 @@ public final class Persistance implements AutoCloseable {
         return n;
     }
 
-    private void remplir(Compte c, long id, double liquidites) throws SQLException {
+    /** Empreinte lue aux colonnes sel, empreinte, iterations (null si le compte n'a pas de mot de passe). */
+    private static MotDePasse.Empreinte empreinte(ResultSet rs, int colonneSel) throws SQLException {
+        byte[] sel = rs.getBytes(colonneSel);
+        byte[] hash = rs.getBytes(colonneSel + 1);
+        int iterations = rs.getInt(colonneSel + 2); // NULL (anciennes bases) : 0 = ancien format SHA-256
+        return sel == null || hash == null ? null : new MotDePasse.Empreinte(sel, hash, iterations);
+    }
+
+    private void remplir(Compte c, long id, long liquidites) throws SQLException {
         List<Operation> operations = new ArrayList<>();
         try (PreparedStatement ps = cx.prepareStatement(
                 "SELECT date_operation, libelle, montant FROM operation_compte WHERE compte_id = ? ORDER BY id")) {
             ps.setLong(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    operations.add(new Operation(rs.getTimestamp(1).toLocalDateTime(), rs.getString(2), rs.getDouble(3)));
+                    operations.add(new Operation(rs.getTimestamp(1).toLocalDateTime(), rs.getString(2),
+                            Centimes.euros(Centimes.depuis(rs.getBigDecimal(3)))));
                 }
             }
         }
@@ -262,6 +312,28 @@ public final class Persistance implements AutoCloseable {
                     }
                 }
             }
+            try (PreparedStatement ps = cx.prepareStatement(
+                    "SELECT id, type_ordre, sens, code, quantite, prix, portefeuille, cree_le FROM ordre_attente "
+                            + "WHERE compte_id = ? ORDER BY id")) {
+                ps.setLong(1, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        c.restaurerOrdre(new OrdreEnAttente(rs.getLong(1), TypeOrdre.valueOf(rs.getString(2)),
+                                Sens.valueOf(rs.getString(3)), rs.getString(4), rs.getLong(5),
+                                rs.getBigDecimal(6).doubleValue(), rs.getString(7), rs.getTimestamp(8).toLocalDateTime()));
+                    }
+                }
+            }
+            try (PreparedStatement ps = cx.prepareStatement(
+                    "SELECT instant, valeur FROM (SELECT instant, valeur FROM valeur_historique WHERE compte_id = ? "
+                            + "ORDER BY instant DESC LIMIT " + Compte.EVOLUTION_MAX + ") ORDER BY instant")) {
+                ps.setLong(1, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        c.echantillonner(rs.getTimestamp(1).getTime(), rs.getBigDecimal(2).doubleValue());
+                    }
+                }
+            }
             c.idBase = id;
             c.suiviPar(this, true);
         }
@@ -271,21 +343,26 @@ public final class Persistance implements AutoCloseable {
 
     /** Commence à suivre un nouveau compte : crée sa ligne, puis enregistre son état. Appel sous verrou. */
     void inscrire(Compte c, String nature, String etablissement, String identifiant) {
-        byte[] sel = c instanceof Client cl ? cl.sel() : null;
-        byte[] empreinte = c instanceof Client cl ? cl.empreinte() : null;
+        MotDePasse.Empreinte acces = c.acces();
         String titulaire = c.getTitulaire();
         c.suiviPar(this, false);
         Compte.Instantane etat = c.instantane();
         executer(() -> {
             try (PreparedStatement ps = cx.prepareStatement(
-                    "INSERT INTO compte (nature, etablissement, identifiant, titulaire, sel, empreinte) VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO compte (nature, etablissement, identifiant, titulaire, sel, empreinte, iterations) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, nature);
                 ps.setString(2, etablissement);
                 ps.setString(3, identifiant);
                 ps.setString(4, titulaire);
-                ps.setBytes(5, sel);
-                ps.setBytes(6, empreinte);
+                ps.setBytes(5, acces == null ? null : acces.sel());
+                ps.setBytes(6, acces == null ? null : acces.hash());
+                if (acces == null) {
+                    ps.setNull(7, java.sql.Types.INTEGER);
+                } else {
+                    ps.setInt(7, acces.iterations());
+                }
                 ps.executeUpdate();
                 try (ResultSet rs = ps.getGeneratedKeys()) {
                     rs.next();
@@ -293,6 +370,21 @@ public final class Persistance implements AutoCloseable {
                 }
             }
             ecrireCompte(c.idBase, etat);
+        });
+    }
+
+    /** Nouvelle empreinte de mot de passe (renforcement, mot de passe défini). Appel sous verrou. */
+    void accesModifie(Compte c) {
+        MotDePasse.Empreinte acces = c.acces();
+        executer(() -> {
+            try (PreparedStatement ps = cx.prepareStatement(
+                    "UPDATE compte SET sel = ?, empreinte = ?, iterations = ? WHERE id = ?")) {
+                ps.setBytes(1, acces.sel());
+                ps.setBytes(2, acces.hash());
+                ps.setInt(3, acces.iterations());
+                ps.setLong(4, c.idBase);
+                ps.executeUpdate();
+            }
         });
     }
 
@@ -313,8 +405,8 @@ public final class Persistance implements AutoCloseable {
                 ps.setString(3, e.code());
                 ps.setString(4, e.sens().name());
                 ps.setLong(5, e.quantite());
-                ps.setDouble(6, e.prixUnitaire());
-                ps.setDouble(7, e.frais());
+                ps.setBigDecimal(6, Centimes.decimal(Centimes.de(e.prixUnitaire())));
+                ps.setBigDecimal(7, Centimes.decimal(Centimes.de(e.frais())));
                 ps.setDouble(8, e.coursAvant());
                 ps.setDouble(9, e.coursApres());
                 ps.executeUpdate();
@@ -357,9 +449,39 @@ public final class Persistance implements AutoCloseable {
         });
     }
 
+    /** Un point de l'évolution de la valeur d'un compte. */
+    record PointValeur(Compte compte, long instant, double valeur) {
+    }
+
+    private int echantillons;
+
+    void valeursEchantillonnees(List<PointValeur> points) {
+        executer(() -> {
+            try (PreparedStatement ps = cx.prepareStatement(
+                    "MERGE INTO valeur_historique (compte_id, instant, valeur) KEY (compte_id, instant) VALUES (?, ?, ?)")) {
+                for (PointValeur p : points) {
+                    if (p.compte().idBase == 0) {
+                        continue; // compte pas encore inscrit
+                    }
+                    ps.setLong(1, p.compte().idBase);
+                    ps.setTimestamp(2, new Timestamp(p.instant()));
+                    ps.setBigDecimal(3, Centimes.decimal(Centimes.de(p.valeur())));
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            if (++echantillons % 100 == 0) {
+                try (PreparedStatement purge = cx.prepareStatement("DELETE FROM valeur_historique WHERE instant < ?")) {
+                    purge.setTimestamp(1, Timestamp.valueOf(LocalDateTime.now().minusDays(2)));
+                    purge.executeUpdate();
+                }
+            }
+        });
+    }
+
     private void ecrireCompte(long id, Compte.Instantane etat) throws SQLException {
         try (PreparedStatement ps = cx.prepareStatement("UPDATE compte SET liquidites = ? WHERE id = ?")) {
-            ps.setDouble(1, etat.liquidites());
+            ps.setBigDecimal(1, Centimes.decimal(etat.liquidites()));
             ps.setLong(2, id);
             ps.executeUpdate();
         }
@@ -396,7 +518,28 @@ public final class Persistance implements AutoCloseable {
                 ps.setLong(1, id);
                 ps.setTimestamp(2, Timestamp.valueOf(o.date()));
                 ps.setString(3, o.libelle().length() > 255 ? o.libelle().substring(0, 255) : o.libelle());
-                ps.setDouble(4, o.montant());
+                ps.setBigDecimal(4, Centimes.decimal(Centimes.de(o.montant())));
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+        try (PreparedStatement ps = cx.prepareStatement("DELETE FROM ordre_attente WHERE compte_id = ?")) {
+            ps.setLong(1, id);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = cx.prepareStatement(
+                "INSERT INTO ordre_attente (id, compte_id, type_ordre, sens, code, quantite, prix, portefeuille, cree_le) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            for (OrdreEnAttente o : etat.ordres()) {
+                ps.setLong(1, o.id());
+                ps.setLong(2, id);
+                ps.setString(3, o.type().name());
+                ps.setString(4, o.sens().name());
+                ps.setString(5, o.code());
+                ps.setLong(6, o.quantite());
+                ps.setBigDecimal(7, Centimes.decimal(Centimes.de(o.prix())));
+                ps.setString(8, o.portefeuille());
+                ps.setTimestamp(9, Timestamp.valueOf(o.creeLe()));
                 ps.addBatch();
             }
             ps.executeBatch();
@@ -425,6 +568,25 @@ public final class Persistance implements AutoCloseable {
             });
         } catch (java.util.concurrent.RejectedExecutionException ignored) {
             // base fermée (arrêt du serveur) : l'écriture est abandonnée
+        }
+    }
+
+    /**
+     * Attend que toutes les écritures déjà demandées soient validées en base. À appeler
+     * hors de tout verrou, avant de confirmer une opération à l'utilisateur.
+     */
+    void synchroniser() {
+        if (Thread.currentThread().getName().equals("persistance")) {
+            return; // appel depuis le fil d'écriture lui-même : rien à attendre
+        }
+        try {
+            ecriture.submit(() -> { }).get(10, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            // base fermée (arrêt du serveur)
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            System.err.println("[Base] Écriture en retard : " + e);
         }
     }
 

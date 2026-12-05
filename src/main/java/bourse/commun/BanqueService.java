@@ -46,6 +46,21 @@ public interface BanqueService extends Remote {
     ExecutionOrdre vendre(String jeton, String portefeuille, String code, long quantite)
             throws RemoteException, BourseException;
 
+    /**
+     * Place un ordre conditionnel (à cours limité ou stop), conservé par la banque et
+     * exécuté au marché dès que sa condition est remplie.
+     *
+     * @param prix limite ou seuil de déclenchement, en euros (arrondi au centime)
+     */
+    OrdreEnAttente placerOrdre(String jeton, String portefeuille, String code, Sens sens, long quantite,
+                               TypeOrdre type, double prix) throws RemoteException, BourseException;
+
+    /** Annule un ordre en attente (les ordres en attente figurent dans {@link EtatCompte#ordres()}). */
+    void annulerOrdre(String jeton, long id) throws RemoteException, BourseException;
+
+    /** Évolution récente de la valeur totale du compte. */
+    Evolution evolution(String jeton) throws RemoteException, BourseException;
+
     void deposer(String jeton, double montant) throws RemoteException, BourseException;
 
     void retirer(String jeton, double montant) throws RemoteException, BourseException;

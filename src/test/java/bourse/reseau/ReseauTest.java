@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -27,5 +28,29 @@ class ReseauTest {
         List<Decouverte.Serveur> trouves = Decouverte.chercher(1500);
         assertTrue(trouves.stream().anyMatch(s -> s.hote().equals("10.9.8.7") && s.portRmi() == 4321 && s.portWeb() == 8765),
                 "serveur annoncé introuvable : " + trouves);
+    }
+
+    @Test
+    @DisplayName("Le filtre de désérialisation accepte le contrat RMI et refuse toute autre classe")
+    void filtreDeserialisation() throws Exception {
+        java.io.ObjectInputFilter filtre = java.io.ObjectInputFilter.Config.createFilter(Reseau.FILTRE);
+        bourse.commun.EtatCompte etat = new bourse.commun.EtatCompte("A", "B", 1.5, List.of(), List.of());
+        assertEquals(etat, relire(etat, filtre));
+        java.io.InvalidClassException refus = org.junit.jupiter.api.Assertions.assertThrows(java.io.InvalidClassException.class,
+                () -> relire(new java.util.ArrayList<>(List.of(new java.awt.Point(1, 2))), filtre));
+        assertTrue(refus.getMessage().contains("REJECTED"), refus.getMessage());
+        org.junit.jupiter.api.Assertions.assertThrows(java.io.InvalidClassException.class,
+                () -> relire(new javax.swing.DefaultListModel<String>(), filtre));
+    }
+
+    private static Object relire(Object o, java.io.ObjectInputFilter filtre) throws Exception {
+        java.io.ByteArrayOutputStream octets = new java.io.ByteArrayOutputStream();
+        try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(octets)) {
+            out.writeObject(o);
+        }
+        try (java.io.ObjectInputStream in = new java.io.ObjectInputStream(new java.io.ByteArrayInputStream(octets.toByteArray()))) {
+            in.setObjectInputFilter(filtre);
+            return in.readObject();
+        }
     }
 }

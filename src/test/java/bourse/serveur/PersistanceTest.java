@@ -4,7 +4,9 @@ import bourse.commun.BourseException;
 import bourse.commun.EtatCompte;
 import bourse.commun.EtatPortefeuille;
 import bourse.commun.PositionInfo;
+import bourse.commun.OrdreEnAttente;
 import bourse.commun.Sens;
+import bourse.commun.TypeOrdre;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -20,6 +22,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -77,7 +80,7 @@ class PersistanceTest {
             s.banque.ordre(c, null, "NEXA", Sens.ACHAT, 10);
             s.banque.ordre(c, "PEA", "ET10", Sens.ACHAT, 2);
             s.banque.deposer(s.banque.connecter("alice", "secret"), 250);
-            String jg = s.marche.connecterGrosPorteur("Fonds", 1_000_000);
+            String jg = s.marche.connecterGrosPorteur("Fonds", "fonds-secret", 1_000_000);
             s.marche.ordreGrosPorteur(jg, "NEXA", Sens.ACHAT, 5_000);
             s.marche.pasDeCotation();
             s.marche.pasDeCotation();
@@ -119,7 +122,7 @@ class PersistanceTest {
             assertThrows(BourseException.class, () -> s.banque.connecter("alice", "mauvais"));
 
             // Le gros porteur retrouve son compte (le capital indiqué est ignoré).
-            String jg = s.marche.connecterGrosPorteur("Fonds", 0);
+            String jg = s.marche.connecterGrosPorteur("Fonds", "fonds-secret", 0);
             long nexa = s.marche.compteGrosPorteur(jg).portefeuilles().get(0).positions().stream()
                     .filter(p -> p.code().equals("NEXA")).mapToLong(PositionInfo::quantite).sum();
             assertEquals(5_000, nexa);
@@ -158,6 +161,94 @@ class PersistanceTest {
             assertTrue(rs.next());
             assertArrayEquals(new Object[]{"VENTE", 10L}, new Object[]{rs.getString(1), rs.getLong(2)});
             assertFalse(rs.next(), "un ordre refusé ne doit pas être journalisé");
+        }
+    }
+
+    @Test
+    @DisplayName("Ordres en attente, évolution de la valeur et empreintes PBKDF2 survivent au redémarrage")
+    void ordresEtEvolution() throws Exception {
+        long id;
+        try (Serveur s = new Serveur()) {
+            s.banque.ouvrirCompte("ines", "Inès", "secret-ines", 50_000);
+            String j = s.banque.connecter("ines", "secret-ines");
+            id = s.banque.placerOrdre(j, null, "NEXA", Sens.ACHAT, 10, TypeOrdre.LIMITE, 80).id();
+            s.banque.echantillonner(1_000);
+            s.banque.echantillonner(2_000);
+        }
+        try (Serveur s = new Serveur()) {
+            String j = s.banque.connecter("ines", "secret-ines");
+            EtatCompte e = s.banque.consulterCompte(j);
+            assertEquals(1, e.ordres().size());
+            OrdreEnAttente o = e.ordres().get(0);
+            assertEquals(id, o.id());
+            assertEquals(80, o.prix(), 0);
+            assertEquals(TypeOrdre.LIMITE, o.type());
+            assertTrue(s.banque.evolution(j).taille() >= 2, "points d'évolution relus");
+            long suivant = s.banque.placerOrdre(j, null, "NEXA", Sens.ACHAT, 1, TypeOrdre.LIMITE, 70).id();
+            assertTrue(suivant > id, "la numérotation reprend après le plus grand numéro");
+        }
+        try (Connection cx = DriverManager.getConnection("jdbc:h2:" + dossier.toAbsolutePath().resolve("cotalis"), "sa", "");
+             Statement st = cx.createStatement();
+             ResultSet rs = st.executeQuery("SELECT iterations, empreinte FROM compte WHERE identifiant = 'ines'")) {
+            assertTrue(rs.next());
+            assertEquals(MotDePasse.ITERATIONS, rs.getInt(1));
+            assertEquals(32, rs.getBytes(2).length);
+        }
+    }
+
+    @Test
+    @DisplayName("Une opération confirmée est déjà écrite en base (lisible par une autre connexion)")
+    void ecritureConfirmee() throws Exception {
+        try (Serveur s = new Serveur()) {
+            s.banque.ouvrirCompte("jules", "Jules", "secret", 1_000);
+            String j = s.banque.connecter("jules", "secret");
+            s.banque.deposer(j, 234.56);
+            try (Connection cx = DriverManager.getConnection(
+                    "jdbc:h2:" + dossier.toAbsolutePath().resolve("cotalis") + ";AUTO_SERVER=TRUE", "sa", "");
+                 Statement st = cx.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT liquidites FROM compte WHERE identifiant = 'jules'")) {
+                assertTrue(rs.next());
+                assertEquals(new java.math.BigDecimal("1234.56"), rs.getBigDecimal(1));
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("Une base de l'ancienne version (montants DOUBLE, empreintes SHA-256) est migrée sans perte")
+    void migrationAncienneBase() throws Exception {
+        byte[] sel = new byte[16];
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        md.update(sel);
+        byte[] hash = md.digest("ancien".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        try (Connection cx = DriverManager.getConnection("jdbc:h2:" + dossier.toAbsolutePath().resolve("cotalis"), "sa", "");
+             Statement st = cx.createStatement()) {
+            st.execute("""
+                    CREATE TABLE compte (id BIGINT AUTO_INCREMENT PRIMARY KEY, nature VARCHAR(16) NOT NULL,
+                        etablissement VARCHAR(60) NOT NULL, identifiant VARCHAR(100) NOT NULL, titulaire VARCHAR(120) NOT NULL,
+                        sel VARBINARY(16), empreinte VARBINARY(32), liquidites DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        cree_le TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        CONSTRAINT compte_unique UNIQUE (nature, etablissement, identifiant))""");
+            st.execute("""
+                    CREATE TABLE operation_compte (id BIGINT AUTO_INCREMENT PRIMARY KEY, compte_id BIGINT NOT NULL
+                        REFERENCES compte (id) ON DELETE CASCADE, date_operation TIMESTAMP NOT NULL,
+                        libelle VARCHAR(255) NOT NULL, montant DOUBLE PRECISION NOT NULL)""");
+            try (var ps = cx.prepareStatement("INSERT INTO compte (nature, etablissement, identifiant, titulaire, sel, empreinte, liquidites) "
+                    + "VALUES ('CLIENT', 'BanqueTest', 'vieux', 'Vieux Client', ?, ?, 1234.5678)")) {
+                ps.setBytes(1, sel);
+                ps.setBytes(2, hash);
+                ps.executeUpdate();
+            }
+            st.execute("INSERT INTO operation_compte (compte_id, date_operation, libelle, montant) "
+                    + "VALUES (1, CURRENT_TIMESTAMP, 'Dépôt initial', 1234.5678)");
+        }
+        try (Serveur s = new Serveur()) {
+            assertEquals(1, s.clients);
+            String j = s.banque.connecter("vieux", "ancien");
+            assertEquals(1234.57, s.banque.consulterCompte(j).liquidites(), 0, "arrondi au centime");
+            assertEquals(1234.57, s.banque.historique(j).get(0).montant(), 0);
+        }
+        try (Serveur s = new Serveur()) {
+            assertNotNull(s.banque.connecter("vieux", "ancien"), "empreinte renforcée et enregistrée");
         }
     }
 }

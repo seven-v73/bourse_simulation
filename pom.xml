@@ -63,6 +63,12 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.6.1</version>
+                <configuration>
+                    <systemPropertyVariables>
+                        <!-- PBKDF2 allégé pour que les tests restent rapides (le réglage réel reste testé). -->
+                        <cotalis.pbkdf2.iterations>1000</cotalis.pbkdf2.iterations>
+                    </systemPropertyVariables>
+                </configuration>
             </plugin>
         </plugins>
     </build>

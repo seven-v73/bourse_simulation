@@ -6,7 +6,7 @@ import java.awt.CardLayout;
 
 /**
  * Espace client : formulaire de connexion tant qu'aucun client n'est connecté, puis la
- * session (tableau de bord, marché, historique). La session reste ouverte quand on va
+ * session (tableau de bord, marché, ordres). La session reste ouverte quand on va
  * sur un autre écran : on la retrouve en revenant, jusqu'à « Se déconnecter ».
  */
 final class EcranClient extends Ecran {
@@ -58,6 +58,15 @@ final class EcranClient extends Ecran {
 
     /** « Se déconnecter » : fin de session, retour au formulaire dans le même écran. */
     void deconnecter() {
+        deconnecter("Déconnecté", "À bientôt !", false);
+    }
+
+    /** La banque a clos la session (inactivité, durée maximale) : retour au formulaire. */
+    void sessionExpiree(String message) {
+        deconnecter("Session expirée", message + " Reconnectez-vous pour continuer.", true);
+    }
+
+    private void deconnecter(String titre, String message, boolean erreur) {
         if (session == null) {
             return;
         }
@@ -70,7 +79,11 @@ final class EcranClient extends Ecran {
         enteteFormulaire();
         formulaire.preparer(app.hote(), app.port());
         sousPageChangee();
-        Toast.info(this, "Déconnecté", "À bientôt !");
+        if (erreur) {
+            Toast.erreur(this, titre, message);
+        } else {
+            Toast.info(this, titre, message);
+        }
     }
 
     @Override

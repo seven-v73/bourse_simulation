@@ -22,8 +22,6 @@ import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
-import java.util.ArrayDeque;
-import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,14 +43,12 @@ import java.util.function.Supplier;
  */
 public final class Lanceur extends JFrame {
 
-    private static final int HISTORIQUE_MAX = 50;
 
     private final Bandeau bandeau = new Bandeau();
     private final Pages pages = new Pages();
     private final Map<String, Ecran> ecrans = new LinkedHashMap<>();
     private final Map<String, String> sections = new LinkedHashMap<>();
-    private final Deque<String> historique = new ArrayDeque<>();
-    private String courant;
+    private final Navigation nav = new Navigation(id -> ecrans.get(id).sousPage() == null);
     private boolean enNavigation;
 
     private final BarreLaterale barre;
@@ -178,46 +174,35 @@ public final class Lanceur extends JFrame {
      * l'écran quitté est retenu pour le bouton « Retour ».
      */
     void aller(String chemin) {
-        if (chemin.equals(courant)) {
-            return;
+        String cible = nav.aller(chemin);
+        if (cible != null) {
+            afficher(cible);
         }
-        if (courant != null && !chemin.contains("/") && ecran(chemin) == ecran(courant)) {
-            return; // déjà sur cet écran (clic sur sa propre entrée de menu)
-        }
-        empiler(courant);
-        afficher(chemin);
     }
 
     /** Revient à l'écran (ou à l'onglet) précédent. */
     void retour() {
-        while (!historique.isEmpty()) {
-            String precedent = historique.pop();
-            if (precedent.equals(courant) || (ecran(precedent) == ecran(courant) && ecran(precedent).sousPage() == null)) {
-                continue; // même écran, sans onglet : revenir dessus ne changerait rien
-            }
+        String precedent = nav.retour();
+        if (precedent != null) {
             afficher(precedent);
-            return;
+        } else {
+            majRetour();
         }
-        majRetour();
     }
 
     /** Un écran a changé d'onglet de lui-même : on retient l'ancien pour « Retour ». */
     void sousPageChangee(Ecran e) {
-        if (enNavigation || ecran(courant) != e) {
+        if (enNavigation || nav.courant() == null || ecran(nav.courant()) != e) {
             return;
         }
-        String nouveau = chemin(e);
-        if (!nouveau.equals(courant)) {
-            if (courant.contains("/") && nouveau.contains("/")) {
-                empiler(courant); // changement d'onglet : « Retour » y revient
-            }
-            courant = nouveau; // connexion ou déconnexion : même écran, rien à retenir
+        if (nav.sousPageChangee(chemin(e))) {
             majRetour();
         }
     }
 
     /** L'écran a modifié son titre, son sous-titre ou ses actions. */
     void enteteChangee(Ecran e) {
+        String courant = nav.courant();
         if (courant == null || ecran(courant) != e) {
             return;
         }
@@ -253,7 +238,7 @@ public final class Lanceur extends JFrame {
 
     private void afficher(String chemin) {
         Ecran e = ecran(chemin);
-        Ecran ancien = courant == null ? null : ecran(courant);
+        Ecran ancien = nav.courant() == null ? null : ecran(nav.courant());
         enNavigation = true;
         try {
             if (ancien != null && ancien != e) {
@@ -262,10 +247,10 @@ public final class Lanceur extends JFrame {
             if (ancien != e) {
                 pages.afficher(id(chemin));
             }
-            courant = chemin;
+            nav.affiche(chemin);
             barre.marquer(id(chemin));
             e.afficher(chemin.contains("/") ? chemin.substring(chemin.indexOf('/') + 1) : null);
-            courant = chemin(e);
+            nav.affiche(chemin(e));
         } finally {
             enNavigation = false;
         }
@@ -273,19 +258,9 @@ public final class Lanceur extends JFrame {
         majRetour();
     }
 
-    private void empiler(String chemin) {
-        if (chemin == null || chemin.equals(historique.peek())) {
-            return;
-        }
-        historique.push(chemin);
-        while (historique.size() > HISTORIQUE_MAX) {
-            historique.removeLast();
-        }
-    }
-
     private void majRetour() {
-        retour.setEnabled(!historique.isEmpty());
-        String precedent = historique.peek();
+        retour.setEnabled(nav.peutRevenir());
+        String precedent = nav.precedent();
         retour.setToolTipText(precedent == null ? "Retour" : "Retour : " + sections.get(id(precedent)) + "  (Alt+←)");
     }
 
@@ -300,7 +275,6 @@ public final class Lanceur extends JFrame {
     }
 
     private static String id(String chemin) {
-        int i = chemin.indexOf('/');
-        return i < 0 ? chemin : chemin.substring(0, i);
+        return Navigation.id(chemin);
     }
 }

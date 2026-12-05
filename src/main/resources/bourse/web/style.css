@@ -383,3 +383,11 @@ dialog .boutons { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* Ordres conditionnels et évolution du patrimoine */
+.segmente.type-ordre button { min-height: 32px; font-size: 13.5px; }
+.carte.evolution { margin-bottom: 16px; }
+.carte.evolution .graphique { height: 200px; margin: 0 18px 14px 12px; }
+.carte.evolution .vide { height: 100%; display: grid; place-items: center; }
+.ordre-attente .btn { grid-row: span 2; align-self: center; min-height: 34px; padding: 0 14px; }
+.ordre-attente .lib { white-space: normal; }

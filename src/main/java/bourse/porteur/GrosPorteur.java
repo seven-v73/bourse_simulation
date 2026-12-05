@@ -25,6 +25,9 @@ import java.util.function.Consumer;
  *
  * <pre>java bourse.porteur.GrosPorteur [nom] [capital] [auto|manuel] [hôte] [port]</pre>
  *
+ * <p>Le mot de passe du compte est demandé au lancement (ou lu dans la variable
+ * d'environnement {@code COTALIS_MOT_DE_PASSE}, pour les scripts).</p>
+ *
  * <p>En mode {@code auto}, il enchaîne des cycles : accumulation progressive d'un titre
  * (le cours monte), conservation, puis distribution (le cours redescend).
  */
@@ -35,10 +38,15 @@ public class GrosPorteur {
     private final String nom;
     private final Random alea = new Random();
 
-    public GrosPorteur(BourseService bourse, String nom, double capital) throws RemoteException, BourseException {
+    /**
+     * Ouvre le compte (ou le rouvre : le mot de passe doit alors correspondre et le
+     * capital est ignoré).
+     */
+    public GrosPorteur(BourseService bourse, String nom, String motDePasse, double capital)
+            throws RemoteException, BourseException {
         this.bourse = bourse;
-        this.nom = nom;
-        this.jeton = bourse.connecterGrosPorteur(nom, capital);
+        this.nom = nom.trim();
+        this.jeton = bourse.connecterGrosPorteur(nom, motDePasse, capital);
     }
 
     public static void main(String[] args) throws Exception {
@@ -49,7 +57,16 @@ public class GrosPorteur {
         int port = args.length > 4 ? Integer.parseInt(args[4]) : 1099;
 
         BourseService bourse = (BourseService) Reseau.registre(hote, port).lookup(BourseService.NOM_REGISTRE);
-        GrosPorteur porteur = new GrosPorteur(bourse, nom, capital);
+        String motDePasse = System.getenv("COTALIS_MOT_DE_PASSE");
+        if (motDePasse == null) {
+            java.io.Console console = System.console();
+            if (console == null) {
+                System.err.println("Mot de passe requis : lancez dans un terminal, ou définissez COTALIS_MOT_DE_PASSE.");
+                return;
+            }
+            motDePasse = new String(console.readPassword("Mot de passe du compte « %s » : ", nom));
+        }
+        GrosPorteur porteur = new GrosPorteur(bourse, nom, motDePasse, capital);
         System.out.printf("Gros porteur « %s » connecté au marché (%s).%n", nom, mode);
         if (mode.equalsIgnoreCase("manuel")) {
             porteur.modeManuel();

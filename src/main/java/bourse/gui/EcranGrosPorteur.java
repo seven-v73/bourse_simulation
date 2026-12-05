@@ -8,6 +8,7 @@ import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
+import javax.swing.JPasswordField;
 import javax.swing.JTextField;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
@@ -31,6 +32,7 @@ final class EcranGrosPorteur extends Ecran {
     private final CardLayout cartes = new CardLayout();
     private final JPanel corps = Ui.transparent(cartes);
     private final JTextField nom = new JTextField("Fonds Titan");
+    private final JPasswordField motDePasse = new JPasswordField();
     private final JTextField capital = new JTextField("20000000");
     private final JButton entrer = Ui.boutonPrincipal("Entrer sur le marché", "eclair", new Color(0xD97706));
     private PosteGrosPorteur poste;
@@ -48,9 +50,13 @@ final class EcranGrosPorteur extends Ecran {
     private JComponent formulaire() {
         nom.putClientProperty("JTextField.leadingIcon", Theme.icone("utilisateur", 16));
         capital.putClientProperty("JTextField.leadingIcon", Theme.icone("pieces", 16));
+        motDePasse.putClientProperty("JTextField.leadingIcon", Theme.icone("cadenas", 16));
+        motDePasse.putClientProperty("JTextField.placeholderText", "6 caractères au moins pour un nouveau compte");
         nom.putClientProperty("FlatLaf.style", "margin: 7,8,7,8");
+        motDePasse.putClientProperty("FlatLaf.style", "showRevealButton: true; margin: 7,8,7,8");
         capital.putClientProperty("FlatLaf.style", "margin: 7,8,7,8");
         nom.addActionListener(e -> entrer());
+        motDePasse.addActionListener(e -> entrer());
         capital.addActionListener(e -> entrer());
         entrer.addActionListener(e -> entrer());
 
@@ -83,7 +89,13 @@ final class EcranGrosPorteur extends Ecran {
         carte.add(nom, c);
         c.gridy++;
         c.insets = new Insets(0, 0, 6, 0);
-        carte.add(Ui.discret("Capital initial (€)", 12.5f), c);
+        carte.add(Ui.discret("Mot de passe", 12.5f), c);
+        c.gridy++;
+        c.insets = new Insets(0, 0, 12, 0);
+        carte.add(motDePasse, c);
+        c.gridy++;
+        c.insets = new Insets(0, 0, 6, 0);
+        carte.add(Ui.discret("Capital initial (€) · nouveau compte uniquement", 12.5f), c);
         c.gridy++;
         carte.add(capital, c);
         JPanel puces = Ui.ligne(6);
@@ -145,15 +157,17 @@ final class EcranGrosPorteur extends Ecran {
             return;
         }
         String n = nom.getText().trim();
+        String mdp = new String(motDePasse.getPassword());
         String h = app.hote();
         int p = app.port();
         entrer.setEnabled(false);
         entrer.setText("Connexion au marché…");
         Ui.enFond(this, () -> {
             BourseService b = (BourseService) Reseau.registre(h, p).lookup(BourseService.NOM_REGISTRE);
-            return new GrosPorteur(b, n, montant);
+            return new GrosPorteur(b, n, mdp, montant);
         }, porteur -> {
             remettreBouton();
+            motDePasse.setText("");
             poste = new PosteGrosPorteur(this, porteur);
             corps.add(poste, "poste");
             cartes.show(corps, "poste");
@@ -180,8 +194,21 @@ final class EcranGrosPorteur extends Ecran {
 
     /** « Quitter le marché » : arrêt de la stratégie, retour au formulaire. */
     void quitterMarche() {
+        if (fermerPoste()) {
+            Toast.info(this, "Vous avez quitté le marché", "Vos positions restent enregistrées sur le serveur.");
+        }
+    }
+
+    /** Le marché a clos la session (durée maximale atteinte) : retour au formulaire. */
+    void sessionExpiree(String message) {
+        if (fermerPoste()) {
+            Toast.erreur(this, "Session expirée", message + " Vos positions restent enregistrées.");
+        }
+    }
+
+    private boolean fermerPoste() {
         if (poste == null) {
-            return;
+            return false;
         }
         poste.fermer();
         corps.remove(poste);
@@ -189,7 +216,7 @@ final class EcranGrosPorteur extends Ecran {
         app.indiquer("porteur", null);
         cartes.show(corps, "formulaire");
         enteteFormulaire();
-        Toast.info(this, "Vous avez quitté le marché", "Vos positions restent enregistrées sur le serveur.");
+        return true;
     }
 
     @Override

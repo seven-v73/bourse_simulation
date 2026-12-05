@@ -23,6 +23,8 @@ const ICONES = {
   utilisateur: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   cadenas: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   badge: '<path d="M4 7h16M4 12h16M4 17h10"/>',
+  ordres: '<path d="M9 5h11M9 12h11M9 19h11"/><path d="M4 5h.01M4 12h.01M4 19h.01"/>',
+  sablier: '<path d="M6 3h12M6 21h12M7 3v3a5 5 0 0 0 10 0V3M7 21v-3a5 5 0 0 1 10 0v3"/>',
 };
 const ico = (nom) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICONES[nom]}</svg>`;
 const EMBLEME = '<svg viewBox="93 93 326 326" aria-hidden="true"><path class="bas" d="M119 419L393 419L393 145Z"/><path class="haut" d="M119 367L119 93L393 93Z"/></svg>';
@@ -56,6 +58,10 @@ const S = {
   vue: null,
   selection: null,
   sensOrdre: 'ACHAT',
+  typeOrdre: 'MARCHE',
+  ordresConnus: null,
+  annulesIci: new Set(),
+  evolution: null,
   filtre: 'tous',
   recherche: '',
   inscription: false,
@@ -144,7 +150,7 @@ function spark(points, l = 110, h = 34) {
 }
 
 let idGraphique = 0;
-function dessinerGraphique(conteneur, points) {
+function dessinerGraphique(conteneur, points, options = {}) {
   if (!conteneur) return;
   const w = conteneur.clientWidth || 360;
   const h = conteneur.clientHeight || 190;
@@ -155,8 +161,9 @@ function dessinerGraphique(conteneur, points) {
   const min = Math.min(...points), max = Math.max(...points);
   const marge = (max - min) * 0.15 || max * 0.01;
   const bas = min - marge, haut = max + marge;
-  const n = Math.max(points.length, 60);
-  const droite = 58;
+  const n = options.remplirLargeur ? points.length : Math.max(points.length, 60);
+  const droite = options.droite || 58;
+  const etiquette = options.etiquette || ((v) => v.toFixed(2).replace('.', ','));
   const x = (i) => ((i + n - points.length) / (n - 1)) * (w - droite);
   const y = (v) => 10 + ((haut - v) / (haut - bas)) * (h - 20);
   const hausse = points[points.length - 1] >= points[0];
@@ -169,7 +176,7 @@ function dessinerGraphique(conteneur, points) {
     const v = bas + ((haut - bas) * k) / 3;
     const yy = y(v).toFixed(1);
     grille += `<line x1="0" x2="${w - droite}" y1="${yy}" y2="${yy}" stroke="var(--bordure)" stroke-dasharray="3 4"/>`
-      + `<text x="${w - droite + 8}" y="${yy}" dy="4" font-size="11" fill="var(--discret)">${v.toFixed(2).replace('.', ',')}</text>`;
+      + `<text x="${w - droite + 8}" y="${yy}" dy="4" font-size="11" fill="var(--discret)">${esc(etiquette(v))}</text>`;
   }
   const dx = x(points.length - 1), dy = y(points[points.length - 1]);
   conteneur.innerHTML = `<svg viewBox="0 0 ${w} ${h}">
@@ -181,7 +188,7 @@ function dessinerGraphique(conteneur, points) {
       <circle class="point" r="4" fill="${c}" visibility="hidden"/>
       <circle cx="${dx}" cy="${dy}" r="3.5" fill="${c}"/>
     </svg><div class="bulle cache"></div>`;
-  conteneur._g = { points, x, y, w, n, droite };
+  conteneur._g = { points, x, y, w, n, droite, bulle: options.bulle };
   if (!conteneur._ecoute) {
     conteneur._ecoute = true;
     const montrer = (ev) => {
@@ -199,7 +206,7 @@ function dessinerGraphique(conteneur, points) {
       $('.point', svg).setAttribute('cx', xx);
       $('.point', svg).setAttribute('cy', yy);
       $('.point', svg).setAttribute('visibility', 'visible');
-      bulle.textContent = eur(g.points[j]);
+      bulle.textContent = g.bulle ? g.bulle(j) : eur(g.points[j]);
       bulle.style.left = `${(xx / g.w) * 100}%`;
       bulle.classList.remove('cache');
     };
@@ -290,7 +297,8 @@ function route() {
   const [vue, arg] = location.hash.replace(/^#\/?/, '').split('/');
   if (vue === 'direct') return afficherDirect(arg);
   if (!S.jeton) return afficherConnexion();
-  afficherApp(['portefeuille', 'marche', 'historique'].includes(vue) ? vue : 'portefeuille', arg && decodeURIComponent(arg));
+  const v = vue === 'historique' ? 'ordres' : vue; // anciens favoris
+  afficherApp(['portefeuille', 'marche', 'ordres'].includes(v) ? v : 'portefeuille', arg && decodeURIComponent(arg));
 }
 addEventListener('hashchange', route);
 
@@ -344,6 +352,7 @@ async function afficherConnexion() {
     $('#texte-bascule').textContent = ins ? 'Déjà client ?' : 'Pas encore de compte ?';
     $('#basculer').textContent = ins ? 'Se connecter' : 'Ouvrir un compte';
     form.motDePasse.autocomplete = ins ? 'new-password' : 'current-password';
+    form.motDePasse.placeholder = ins ? '6 caractères au moins' : '••••••';
     $('#erreur').classList.add('cache');
   };
   $('#basculer').onclick = () => {
@@ -368,6 +377,13 @@ async function afficherConnexion() {
       motDePasse: form.motDePasse.value,
     };
     if (S.inscription) donnees.nom = form.nom.value.trim();
+    const err = $('#erreur');
+    if (S.inscription && donnees.motDePasse.length < 6) {
+      err.textContent = 'Choisissez un mot de passe de 6 caractères au moins.';
+      err.classList.remove('cache');
+      form.motDePasse.focus();
+      return;
+    }
     bouton.disabled = true;
     try {
       const r = await api(S.inscription ? 'inscription' : 'connexion', donnees);
@@ -401,6 +417,8 @@ function ouvrirSession(r) {
 function finSession(message) {
   S.jeton = null;
   S.compte = null;
+  S.ordresConnus = null;
+  S.evolution = null;
   ['jeton', 'banque', 'titulaire'].forEach((k) => localStorage.removeItem('cotalis.' + k));
   if (S.flux) S.flux.close();
   S.flux = null;
@@ -414,7 +432,7 @@ function finSession(message) {
 function afficherApp(vue, arg) {
   if (!$('.coque')) {
     const nav = (cle, libelle, icone) => `<a href="#/${cle}" data-vue="${cle}">${ico(icone)}<span>${libelle}</span></a>`;
-    const liens = nav('portefeuille', 'Portefeuille', 'portefeuille') + nav('marche', 'Marché', 'marche') + nav('historique', 'Historique', 'historique');
+    const liens = nav('portefeuille', 'Portefeuille', 'portefeuille') + nav('marche', 'Marché', 'marche') + nav('ordres', 'Ordres', 'ordres');
     app.innerHTML = `<div class="coque">
         <aside class="laterale">
           <div class="marque">${EMBLEME}<span>Cotalis<small>${esc(S.banque)} · Espace client</small></span></div>
@@ -453,7 +471,7 @@ function afficherApp(vue, arg) {
   scrollTo({ top: 0 });
   if (vue === 'portefeuille') vuePortefeuille(main);
   else if (vue === 'marche') vueMarche(main, arg);
-  else vueHistorique(main);
+  else vueOrdres(main);
 }
 
 function majCours() {
@@ -466,8 +484,29 @@ function majCours() {
 }
 
 function majCompte() {
+  suivreOrdres();
   if (S.vue === 'portefeuille') remplirPortefeuille();
   else if (S.vue === 'marche') majPanneau();
+  else if (S.vue === 'ordres') remplirAttente();
+}
+
+// Un ordre en attente disparu sans qu'on l'ait annulé ici : exécuté ou annulé par la banque.
+function suivreOrdres() {
+  const ids = new Set((S.compte?.ordres || []).map((o) => o.id));
+  const avant = S.ordresConnus;
+  S.ordresConnus = ids;
+  if (!avant) return;
+  const disparus = [...avant].filter((id) => !ids.has(id) && !S.annulesIci.delete(id));
+  if (!disparus.length) return;
+  api('historique').then((ops) => {
+    for (const id of disparus) {
+      const op = ops.find((o) => o.libelle.includes(` #${id}]`) || o.libelle.startsWith(`Ordre #${id} annulé`));
+      if (!op) continue;
+      if (op.libelle.startsWith('Ordre #')) toast(`Ordre #${id} annulé par la banque`, op.libelle.slice(op.libelle.indexOf(':') + 1).trim(), 'erreur');
+      else toast(`Ordre #${id} exécuté`, `${op.libelle.slice(op.libelle.indexOf(']') + 1).trim()} · ${eurSigne(op.montant)}`, 'succes');
+    }
+    if (S.vue === 'ordres') remplirOperations(ops);
+  }).catch(() => {});
 }
 
 // ------------------------------------------------------------------ portefeuille
@@ -476,6 +515,8 @@ function vuePortefeuille(main) {
   const prenom = (S.titulaire || '').split(' ')[0];
   main.innerHTML = `<div class="titre-vue"><div><h1>Bonjour${prenom ? ', ' + esc(prenom) : ''}</h1><p>${esc(S.banque)} · valorisation en temps réel</p></div>${pastilleDirect()}</div>
     <section class="kpis" id="kpis"></section>
+    <section class="carte evolution"><header><h2>Évolution du patrimoine</h2><span class="nb" id="evo-var"></span></header>
+      <div class="graphique" id="evolution"><div class="vide">Chargement…</div></div></section>
     <div class="grille-tableau">
       <section class="carte"><header><h2>Mes positions</h2><span class="discret" id="nb-lignes"></span></header><div class="liste" id="positions"><div class="vide">Chargement…</div></div></section>
       <div style="display:grid;gap:16px">
@@ -501,7 +542,48 @@ function vuePortefeuille(main) {
     action: async (v) => { S.compte = await api('portefeuille', { nom: v }); majCompte(); toast('Portefeuille créé', v, 'succes'); },
   });
   remplirPortefeuille();
+  chargerEvolution();
 }
+
+async function chargerEvolution() {
+  if (!S.jeton) return;
+  try {
+    S.evolution = await api('evolution');
+  } catch {
+    return;
+  }
+  dessinerEvolution();
+}
+
+function dessinerEvolution() {
+  const el = $('#evolution');
+  const ev = S.evolution;
+  if (!el || !ev) return;
+  const v = ev.valeurs;
+  if (v.length < 2) {
+    el.innerHTML = '<div class="vide">La courbe se construit : un point toutes les 10 secondes.</div>';
+    $('#evo-var').textContent = '';
+    return;
+  }
+  const heure = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  dessinerGraphique(el, v, {
+    etiquette: (x) => compact(x),
+    bulle: (j) => `${eur(v[j])} · ${heure.format(new Date(ev.instants[j]))}`,
+    droite: 70,
+    remplirLargeur: true,
+  });
+  const d = v[v.length - 1] - v[0];
+  const e = $('#evo-var');
+  e.className = 'nb ' + sens(d);
+  e.textContent = `${fleche(d)}${eurSigne(d)} (${pct(v[0] ? (d / v[0]) * 100 : 0)})`;
+}
+
+const compact = (x) => (Math.abs(x) >= 1e6 ? `${(x / 1e6).toFixed(2).replace('.', ',')} M€`
+  : Math.abs(x) >= 1e4 ? `${(x / 1e3).toFixed(1).replace('.', ',')} k€` : eur(x));
+
+setInterval(() => {
+  if (S.vue === 'portefeuille' && S.jeton && !document.hidden) chargerEvolution();
+}, 10000);
 
 function remplirPortefeuille() {
   const c = S.compte;
@@ -625,11 +707,14 @@ function construirePanneau() {
     <div class="details-titre" id="p-details">${esc(t.type)} · ${esc(t.details)}</div>
     <form class="form-ordre" id="form-ordre" novalidate>
       <div class="segmente ordre">${['ACHAT', 'VENTE'].map((s) => `<button type="button" data-sens="${s}" aria-pressed="${S.sensOrdre === s}">${s === 'ACHAT' ? 'Acheter' : 'Vendre'}</button>`).join('')}</div>
+      <div class="segmente type-ordre" role="radiogroup" aria-label="Type d'ordre">${[['MARCHE', 'Au marché'], ['LIMITE', 'Limite'], ['STOP', 'Stop']].map(([k, l]) => `<button type="button" data-type="${k}" aria-pressed="${S.typeOrdre === k}">${l}</button>`).join('')}</div>
       <label class="champ"><span>Portefeuille</span><div class="saisie"><select name="portefeuille">${pfs.map((n) => `<option>${esc(n)}</option>`).join('')}</select></div></label>
       <label class="champ"><span>Quantité</span><div class="saisie"><input name="quantite" type="number" inputmode="numeric" min="1" step="1" value="10"></div></label>
       <div class="quantites">${[1, 10, 50, 100].map((q) => `<button type="button" class="puce" data-q="${q}">${q}</button>`).join('')}<button type="button" class="puce" data-q="max">Max</button></div>
+      <label class="champ ${S.typeOrdre === 'MARCHE' ? 'cache' : ''}" id="champ-prix"><span id="libelle-prix">${S.typeOrdre === 'STOP' ? 'Seuil de déclenchement (€)' : 'Prix limite (€)'}</span><div class="saisie"><input name="prix" inputmode="decimal" autocomplete="off" placeholder="${eur(t.cours)}"></div></label>
       <div class="recap" id="recap"></div>
       <button class="btn plein" id="envoyer"></button>
+      <p class="note" id="note-type"></p>
       <p class="note">Estimation hors impact de marché · courtage ${(conditionsBanque().taux * 100).toFixed(2).replace('.', ',')} % (min ${eur(conditionsBanque().minimum)})</p>
     </form>`;
   $('.fermer-feuille', p).onclick = fermerFeuille;
@@ -639,6 +724,19 @@ function construirePanneau() {
     $$('[data-sens]', form).forEach((x) => x.setAttribute('aria-pressed', x === b));
     majPanneau();
   }));
+  $$('[data-type]', form).forEach((b) => (b.onclick = () => {
+    S.typeOrdre = b.dataset.type;
+    $$('[data-type]', form).forEach((x) => x.setAttribute('aria-pressed', x === b));
+    $('#champ-prix').classList.toggle('cache', S.typeOrdre === 'MARCHE');
+    $('#libelle-prix').textContent = S.typeOrdre === 'STOP' ? 'Seuil de déclenchement (€)' : 'Prix limite (€)';
+    if (S.typeOrdre !== 'MARCHE') {
+      if (!form.prix.value) form.prix.value = (S.parCode.get(S.selection)?.cours || 0).toFixed(2).replace('.', ',');
+      form.prix.focus();
+      form.prix.select();
+    }
+    majPanneau();
+  }));
+  form.prix.oninput = majPanneau;
   $$('[data-q]', form).forEach((b) => (b.onclick = () => {
     form.quantite.value = b.dataset.q === 'max' ? Math.max(1, quantiteMax()) : b.dataset.q;
     majPanneau();
@@ -660,7 +758,13 @@ function quantiteMax() {
   if (!form || !t) return 0;
   if (S.sensOrdre === 'VENTE') return detenu(t.code, form.portefeuille.value);
   const { taux, minimum } = conditionsBanque();
-  return Math.max(0, Math.floor((((S.compte?.liquidites || 0) - minimum) / (t.cours * (1 + taux))) * 0.995));
+  const unitaire = S.typeOrdre !== 'MARCHE' && prixSaisi() > 0 ? prixSaisi() : t.cours;
+  return Math.max(0, Math.floor((((S.compte?.liquidites || 0) - minimum) / (unitaire * (1 + taux))) * 0.995));
+}
+
+function prixSaisi() {
+  const v = parseFloat(($('#form-ordre')?.prix.value || '').replace(/[\s€]/g, '').replace(',', '.'));
+  return Number.isFinite(v) ? v : NaN;
 }
 
 function majPanneau(premier = false) {
@@ -691,20 +795,31 @@ function majPanneau(premier = false) {
   }
   const q = Math.max(0, parseInt(form.quantite.value, 10) || 0);
   const { taux, minimum } = conditionsBanque();
-  const brut = q * t.cours;
+  const conditionnel = S.typeOrdre !== 'MARCHE';
+  const unitaire = conditionnel && prixSaisi() > 0 ? prixSaisi() : t.cours;
+  const brut = q * unitaire;
   const frais = q ? Math.max(minimum, brut * taux) : 0;
   const achat = S.sensOrdre === 'ACHAT';
   const total = achat ? brut + frais : Math.max(0, brut - frais);
   const possede = detenu(t.code, select.value);
   $('#recap').innerHTML = `
     <div><span>Cours actuel</span><span class="nb">${eur(t.cours)}</span></div>
-    <div><span>Montant estimé</span><span class="nb">${eur(brut)}</span></div>
+    <div><span>${conditionnel ? 'Montant au prix indiqué' : 'Montant estimé'}</span><span class="nb">${eur(brut)}</span></div>
     <div><span>Frais de courtage</span><span class="nb">${eur(frais)}</span></div>
     <div class="total"><span>${achat ? 'Total débité' : 'Total crédité'}</span><span class="nb">≈ ${eur(total)}</span></div>
     <div><span>${achat ? 'Liquidités disponibles' : 'Titres détenus'}</span><span class="nb">${achat ? eur(S.compte?.liquidites || 0) : entier.format(possede)}</span></div>`;
   const envoyer = $('#envoyer');
   envoyer.className = `btn plein ${achat ? 'achat' : 'vente'}`;
-  envoyer.textContent = `${achat ? 'Acheter' : 'Vendre'} ${q ? entier.format(q) + ' ' : ''}${t.code}`;
+  const quoi = `${q ? entier.format(q) + ' ' : ''}${t.code}`;
+  envoyer.textContent = S.typeOrdre === 'LIMITE' ? `Placer : ${achat ? 'achat' : 'vente'} limite ${quoi}`
+    : S.typeOrdre === 'STOP' ? `Placer : ${achat ? 'achat stop' : 'stop-loss'} ${quoi}`
+    : `${achat ? 'Acheter' : 'Vendre'} ${quoi}`;
+  $('#note-type').textContent = S.typeOrdre === 'LIMITE'
+    ? (achat ? 'Exécuté dès que le prix tombe à la limite ou moins.' : 'Exécuté dès que le prix atteint la limite ou plus.')
+    : S.typeOrdre === 'STOP'
+      ? (achat ? 'Achat déclenché si le cours monte jusqu\'au seuil.' : 'Vente déclenchée si le cours baisse jusqu\'au seuil.')
+      : '';
+  $('#note-type').classList.toggle('cache', !conditionnel);
 }
 
 async function envoyerOrdre(e) {
@@ -713,9 +828,22 @@ async function envoyerOrdre(e) {
   const bouton = $('#envoyer');
   const q = parseInt(form.quantite.value, 10);
   if (!q || q < 1) return toast('Quantité invalide', 'Indiquez un nombre entier de titres.', 'erreur');
+  const donnees = { code: S.selection, sens: S.sensOrdre, quantite: q, portefeuille: form.portefeuille.value, type: S.typeOrdre };
+  if (S.typeOrdre !== 'MARCHE') {
+    const p = prixSaisi();
+    if (!(p > 0)) return toast('Prix manquant', S.typeOrdre === 'STOP' ? 'Indiquez le seuil de déclenchement.' : 'Indiquez le prix limite.', 'erreur');
+    donnees.prix = p;
+  }
   bouton.disabled = true;
   try {
-    const r = await api('ordre', { code: S.selection, sens: S.sensOrdre, quantite: q, portefeuille: form.portefeuille.value });
+    const r = await api('ordre', donnees);
+    if (r.enAttente) {
+      toast(`Ordre #${r.ordre.id} en attente`, `${r.ordre.description}. Suivi dans l'onglet Ordres.`, 'info');
+      S.compte = await api('compte');
+      majCompte();
+      if (mobile()) setTimeout(fermerFeuille, 350);
+      return;
+    }
     toast(`${r.sens === 'ACHAT' ? 'Achat' : 'Vente'} exécuté : ${entier.format(r.quantite)} ${r.code}`,
       `à ${eur(r.prix)} · frais ${eur(r.frais)} · net ${eur(r.montantNet)}`, 'succes');
     S.compte = await api('compte');
@@ -728,23 +856,57 @@ async function envoyerOrdre(e) {
   }
 }
 
-// ------------------------------------------------------------------ historique
+// ------------------------------------------------------------------ ordres et historique
 
-async function vueHistorique(main) {
-  main.innerHTML = `<div class="titre-vue"><div><h1>Historique</h1><p>Toutes les opérations de votre compte</p></div></div>
-    <section class="carte"><div id="operations"><div class="vide">Chargement…</div></div></section>`;
+async function vueOrdres(main) {
+  main.innerHTML = `<div class="titre-vue"><div><h1>Ordres</h1><p>Ordres en attente et mouvements du compte</p></div>${pastilleDirect()}</div>
+    <section class="carte"><header><h2>Ordres en attente</h2><span class="discret" id="nb-attente"></span></header><div id="attente"><div class="vide">Chargement…</div></div></section>
+    <section class="carte" style="margin-top:16px"><header><h2>Toutes les opérations</h2></header><div id="operations"><div class="vide">Chargement…</div></div></section>`;
+  remplirAttente();
   try {
-    const ops = await api('historique');
-    const el = $('#operations');
-    if (!el) return;
-    const date = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
-    el.innerHTML = ops.length ? ops.map((o) => `
-        <div class="operation"><div class="lib">${esc(o.libelle)}</div>
-          <div class="montant nb ${sens(o.montant)}">${eurSigne(o.montant)}</div>
-          <div class="date">${date.format(new Date(o.date))}</div></div>`).join('') : '<div class="vide">Aucune opération.</div>';
+    remplirOperations(await api('historique'));
   } catch (e) {
     toast('Historique indisponible', e.message, 'erreur');
   }
+}
+
+function remplirAttente() {
+  const el = $('#attente');
+  if (!el || !S.compte) return;
+  const ordres = S.compte.ordres || [];
+  $('#nb-attente').textContent = ordres.length ? `${ordres.length} ordre${ordres.length > 1 ? 's' : ''}` : '';
+  el.innerHTML = ordres.length ? ordres.map((o) => {
+    const t = S.parCode.get(o.code);
+    return `<div class="operation ordre-attente">
+        <div class="lib"><span class="etiquette">${o.type === 'STOP' ? 'Stop' : 'Limite'}</span> ${esc(o.description)}</div>
+        <button class="btn" data-annuler="${o.id}">Annuler</button>
+        <div class="date">#${o.id} · ${esc(o.portefeuille)}${t ? ` · cours actuel ${eur(t.cours)}` : ''}</div></div>`;
+  }).join('') : '<div class="vide">Aucun ordre en attente. Choisissez « Limite » ou « Stop » en passant un ordre.</div>';
+  $$('[data-annuler]', el).forEach((b) => (b.onclick = async () => {
+    const id = Number(b.dataset.annuler);
+    b.disabled = true;
+    S.annulesIci.add(id);
+    try {
+      S.compte = await api('annuler', { id });
+      toast(`Ordre #${id} annulé`, 'Aucun frais n\'est prélevé pour un ordre annulé.', 'info');
+      majCompte();
+      remplirOperations(await api('historique'));
+    } catch (ex) {
+      S.annulesIci.delete(id);
+      b.disabled = false;
+      toast('Annulation impossible', ex.message, 'erreur');
+    }
+  }));
+}
+
+function remplirOperations(ops) {
+  const el = $('#operations');
+  if (!el) return;
+  const date = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
+  el.innerHTML = ops.length ? ops.map((o) => `
+      <div class="operation"><div class="lib">${esc(o.libelle)}</div>
+        <div class="montant nb ${sens(o.montant)}">${eurSigne(o.montant)}</div>
+        <div class="date">${date.format(new Date(o.date))}</div></div>`).join('') : '<div class="vide">Aucune opération.</div>';
 }
 
 // ------------------------------------------------------------------ salle de marché publique

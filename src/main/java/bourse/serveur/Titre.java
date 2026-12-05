@@ -122,21 +122,23 @@ public abstract class Titre {
         return cours * (1 + sens.signe() * impactRelatif(quantite) / 2);
     }
 
+    /** Contrôle fait juste avant l'exécution, sous le verrou du titre, avec le prix définitif. */
+    interface Validation {
+        void verifier(double prixUnitaire) throws ExecutionRefusee;
+    }
+
     /**
-     * Exécute un ordre de manière atomique.
+     * Exécute un ordre de manière atomique. Le prix (moyen, impact compris) est arrondi au
+     * centime, puis soumis à {@code validation} : si elle refuse, le cours ne bouge pas.
      *
-     * @param budgetMax montant brut maximal accepté (achat) ; ignoré pour une vente
      * @return {prix d'exécution, cours avant, cours après}
      */
-    synchronized double[] executer(Sens sens, long quantite, double budgetMax) throws ExecutionRefusee {
+    synchronized double[] executer(Sens sens, long quantite, Validation validation) throws ExecutionRefusee {
         if (quantite <= 0) {
             throw new ExecutionRefusee("La quantité doit être positive.");
         }
-        double prix = prixExecutionPrevu(sens, quantite);
-        if (sens == Sens.ACHAT && prix * quantite > budgetMax) {
-            throw new ExecutionRefusee(String.format(
-                    "Fonds insuffisants : %.2f € nécessaires (prix moyen estimé %.4f €).", prix * quantite, prix));
-        }
+        double prix = Math.max(0.01, Centimes.arrondi(prixExecutionPrevu(sens, quantite)));
+        validation.verifier(prix);
         double avant = cours;
         appliquerImpact(sens.signe() * impactRelatif(quantite));
         enregistrer();

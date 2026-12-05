@@ -20,8 +20,12 @@ public interface BourseService extends Remote {
 
     InfoTitre consulterTitre(String code) throws RemoteException, BourseException;
 
-    /** Ouvre (ou rouvre) le compte d'un gros porteur et renvoie un jeton de session. */
-    String connecterGrosPorteur(String nom, double capitalInitial) throws RemoteException, BourseException;
+    /**
+     * Ouvre le compte d'un gros porteur, ou le rouvre s'il existe (le mot de passe doit
+     * alors correspondre, et le capital indiqué est ignoré). Renvoie un jeton de session.
+     */
+    String connecterGrosPorteur(String nom, String motDePasse, double capitalInitial)
+            throws RemoteException, BourseException;
 
     /** Ordre massif passé directement sur le marché : il fait bouger le cours. */
     ExecutionOrdre ordreGrosPorteur(String jeton, String code, Sens sens, long quantite)

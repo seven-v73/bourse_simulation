@@ -5,10 +5,11 @@
 <p align="center">
   <img alt="Java 17" src="https://img.shields.io/badge/Java-17-2563EB?logo=openjdk&logoColor=white">
   <img alt="Java RMI" src="https://img.shields.io/badge/R%C3%A9seau-Java%20RMI-2563EB">
-  <img alt="Swing et FlatLaf" src="https://img.shields.io/badge/UI-Swing%20%2B%20FlatLaf-2563EB">
-  <img alt="Web et mobile" src="https://img.shields.io/badge/Web-mobile%20%2B%20SSE-2563EB">
-  <img alt="Base H2" src="https://img.shields.io/badge/Base-H2-0B1B34">
-  <img alt="JUnit 6" src="https://img.shields.io/badge/Tests-JUnit%206-10B981?logo=junit5&logoColor=white">
+  <img alt="Swing et FlatLaf 3.8" src="https://img.shields.io/badge/UI-Swing%20%2B%20FlatLaf%203.8-2563EB">
+  <img alt="Web sans framework" src="https://img.shields.io/badge/Web-HTML%2FCSS%2FJS%20%2B%20SSE-2563EB">
+  <img alt="HTTPS" src="https://img.shields.io/badge/HTTPS-TLS%20auto--sign%C3%A9-2563EB">
+  <img alt="Base H2 2.4" src="https://img.shields.io/badge/Base-H2%202.4-0B1B34">
+  <img alt="64 tests JUnit 6" src="https://img.shields.io/badge/Tests-64%20%C2%B7%20JUnit%206-10B981?logo=junit5&logoColor=white">
   <img alt="Maven" src="https://img.shields.io/badge/Build-Maven%20%7C%20javac-64748B?logo=apachemaven&logoColor=white">
 </p>
 
@@ -19,7 +20,8 @@ machines.
 - Des **gros porteurs** passent des ordres massifs qui déplacent les cours.
 - Chaque mouvement est poussé en temps réel à tous les postes connectés. La valeur des portefeuilles de chaque client évolue donc sous ses yeux.
 - **Tous les appareils du réseau local** peuvent se connecter : les ordinateurs avec l'application Java (RMI), et les téléphones, tablettes ou PC sans Java avec une interface web adaptée au mobile.
-- Comptes, portefeuilles, ordres et cours sont enregistrés dans une **base de données H2**. Tout est retrouvé au redémarrage du serveur.
+- Comptes, portefeuilles, ordres et cours sont enregistrés dans une **base de données H2**. Une opération n'est confirmée qu'une fois écrite sur disque, et tout est retrouvé au redémarrage du serveur.
+- Mots de passe hachés avec **PBKDF2**, sessions qui expirent, tentatives limitées, montants **au centime**, **HTTPS** pour l'interface web et filtrage des objets reçus par RMI.
 
 <p align="center">
   <img src="docs/demo-salle-de-marche.gif" alt="Salle de marché en direct : tuiles, bandeau et courbe animés" width="88%">
@@ -35,6 +37,11 @@ machines.
 - [Démarrage rapide](#démarrage-rapide)
   - [Autres modes](#autres-modes)
 - [Accès depuis tous les appareils](#accès-depuis-tous-les-appareils)
+- [Stack technique](#stack-technique)
+  - [Par couche](#par-couche)
+  - [Dépendances](#dépendances)
+  - [Pourquoi ces choix](#pourquoi-ces-choix)
+  - [Prérequis](#prérequis)
 - [Architecture](#architecture)
 - [Base de données](#base-de-données)
 - [Points techniques](#points-techniques)
@@ -48,17 +55,19 @@ machines.
 
 | Rôle | Ce qu'il peut faire |
 |---|---|
-| **Client bancaire** | Se connecter à sa banque et suivre un tableau de bord en direct : valeur totale, liquidités, plus-values latentes et répartition. Gérer plusieurs portefeuilles (par exemple Principal et PEA), acheter et vendre avec un récapitulatif des frais, déposer et retirer des fonds, consulter l'historique des opérations. |
-| **Gros porteur** | Passer des ordres de bloc dont l'impact est visible immédiatement chez tous les clients. Activer une stratégie automatique : accumulation, conservation puis distribution. Suivre un journal coloré des exécutions. |
+| **Client bancaire** | Se connecter à sa banque et suivre un tableau de bord en direct : valeur totale, liquidités, plus-values latentes, répartition et **courbe d'évolution du patrimoine**. Gérer plusieurs portefeuilles (par exemple Principal et PEA), acheter et vendre au marché avec un récapitulatif des frais, ou placer des **ordres à cours limité et stop** que la banque exécute quand le cours les atteint. Déposer et retirer des fonds, consulter l'historique des opérations. |
+| **Gros porteur** | Entrer sur le marché avec un compte protégé par mot de passe. Passer des ordres de bloc dont l'impact est visible immédiatement chez tous les clients. Activer une stratégie automatique : accumulation, conservation puis distribution. Suivre un journal coloré des exécutions. |
 | **Salle de marché** | Voir un bandeau défilant, une carte des titres teintée selon leur variation et un graphique détaillé avec réticule au survol. |
-| **Navigateur / mobile** | Se connecter ou **ouvrir un compte** depuis un téléphone, suivre son portefeuille en direct, passer des ordres depuis une feuille glissante, consulter l'historique. La salle de marché est consultable sans compte. |
-| **Serveur** | Coter les titres périodiquement, exécuter les ordres, verser les coupons et diffuser les cours et les comptes aux abonnés. Enregistrer chaque changement en base, et s'annoncer sur le réseau local. |
+| **Navigateur / mobile** | Se connecter ou **ouvrir un compte** depuis un téléphone, suivre son portefeuille et son évolution en direct, passer des ordres au marché, limités ou stop depuis une feuille glissante, annuler un ordre en attente, consulter l'historique. En HTTP ou en HTTPS. La salle de marché est consultable sans compte. |
+| **Serveur** | Coter les titres périodiquement, exécuter les ordres (y compris les ordres en attente dès qu'ils sont déclenchés), verser les coupons et diffuser les cours et les comptes aux abonnés. Enregistrer chaque changement en base, et s'annoncer sur le réseau local. |
 
 Quelques détails de l'interface :
 
 - **Une seule fenêtre.** La barre latérale, l'en-tête et le bandeau des cours restent les mêmes sur tous les écrans (Accueil, Espace client, Gros porteur, Salle de marché). Rien ne s'ouvre dans une autre fenêtre : connexion, dépôts, retraits et nouveaux portefeuilles se font sur place.
 - **Navigation avec retour.** Le bouton ← de l'en-tête (ou Alt+←) revient à l'écran ou à l'onglet précédent. Une session client ou un poste de gros porteur reste ouvert quand on change d'écran, signalé par une pastille dans la barre latérale.
 - **Serveur injoignable ?** L'écran l'indique sur place, avec « Réessayer » et « Aller à l'accueil ».
+- **Session expirée ?** L'espace client revient au formulaire de connexion avec un message, sans fenêtre d'erreur.
+- **Ordres en attente.** L'onglet *Ordres* les liste avec le cours actuel ; une notification annonce leur exécution, ou leur annulation par la banque si les fonds manquent au moment du déclenchement.
 
 - Toutes les valeurs s'animent quand elles changent, et les cellules des tableaux clignotent en vert ou en rouge.
 - La bascule entre thème clair et sombre se fait en fondu, et le choix est mémorisé.
@@ -69,8 +78,12 @@ Quelques détails de l'interface :
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/captures/client-tableau-de-bord.png" alt="Tableau de bord du client"><br><sub><b>Espace client</b> : KPI animés, positions, répartition, panneau d'ordres permanent</sub></td>
-    <td width="50%"><img src="docs/captures/client-marche.png" alt="Page Marché du client"><br><sub><b>Marché</b> : cotations, tendances, graphique, notification d'exécution</sub></td>
+    <td width="50%"><img src="docs/captures/client-tableau-de-bord.png" alt="Tableau de bord du client"><br><sub><b>Espace client</b> : KPI animés, positions, répartition, évolution du patrimoine, panneau d'ordres permanent</sub></td>
+    <td width="50%"><img src="docs/captures/client-marche.png" alt="Page Marché du client"><br><sub><b>Marché</b> : cotations, graphique, ordre stop (stop-loss) en préparation</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/captures/client-ordres.png" alt="Ordres en attente"><br><sub><b>Ordres</b> : ordres limités et stop en attente, annulation, historique du compte</sub></td>
+    <td><img src="docs/captures/web/bureau-ordres.png" alt="Ordres dans l'interface web"><br><sub>Les mêmes ordres dans l'<b>interface web</b>, depuis n'importe quel navigateur</sub></td>
   </tr>
   <tr>
     <td><img src="docs/captures/gros-porteur.png" alt="Poste du gros porteur"><br><sub><b>Gros porteur</b> : ordres de bloc, stratégie automatique, journal des ordres</sub></td>
@@ -116,6 +129,10 @@ Comptes de démonstration :
 | BanqueAlpha | `alice` / `alice`, `bob` / `bob` | 0,20 % (minimum 1,50 €) |
 | CreditNord | `claire` / `claire` | 0,35 % (minimum 1,00 €) |
 
+Un nouveau compte (client ou gros porteur) demande un mot de passe de 6 caractères au
+moins. Un gros porteur choisit le sien à sa première entrée sur le marché, avec un
+capital compris entre 100 000 € et 100 M€ ; ensuite, le nom seul ne suffit plus.
+
 ### Autres modes
 
 ```bash
@@ -124,9 +141,20 @@ Comptes de démonstration :
 ./lancer.sh reinitialiser                    # efface la base : données de démo recréées
 ```
 
+Réglages possibles avec `-D` (par exemple `java -Dcotalis.web.https=obligatoire -jar bourse.jar`) :
+
+| Propriété | Par défaut | Effet |
+|---|---|---|
+| `cotalis.web.https` | `oui` | `non` : HTTP seul ; `oui` : HTTP et HTTPS côte à côte ; `obligatoire` : HTTP redirige vers HTTPS |
+| `cotalis.web.portHttps` | `8443` | Port de l'interface web en HTTPS |
+| `cotalis.session.inactiviteMinutes` | `30` | Inactivité au-delà de laquelle une session client expire |
+| `cotalis.evolution.intervalleMs` | `10000` | Intervalle entre deux points de la courbe d'évolution |
+| `cotalis.donnees` | `donnees` | Dossier de la base et du certificat |
+
 Une fois le jar compilé, `java -jar bourse.jar` fonctionne aussi sans le script.
 Des versions en console restent disponibles : `bourse.client.ClientBanque`,
-`bourse.client.MoniteurBourse` et `bourse.porteur.GrosPorteur`.
+`bourse.client.MoniteurBourse` et `bourse.porteur.GrosPorteur`. Ce dernier lit son mot de
+passe au clavier, sans écho, ou dans la variable d'environnement `COTALIS_MOT_DE_PASSE`.
 
 > **Hyprland, Sway, i3…** Avec ces gestionnaires de fenêtres, les fenêtres Java
 > s'affichent vides si la variable `_JAVA_AWT_WM_NONREPARENTING=1` n'est pas définie.
@@ -151,7 +179,7 @@ Il existe deux façons de rejoindre le serveur :
 
 | Appareil | Comment | Ce qui se passe |
 |---|---|---|
-| **Téléphone, tablette, PC sans Java** | Scanner le QR code de l'accueil, ou ouvrir `http://<adresse-du-serveur>:8080` | Interface web responsive : portefeuille, marché, ordres, historique, ouverture de compte. Elle s'installe sur l'écran d'accueil comme une application (manifeste web). |
+| **Téléphone, tablette, PC sans Java** | Scanner le QR code de l'accueil, ou ouvrir `http://<adresse-du-serveur>:8080` (ou `https://<adresse-du-serveur>:8443`) | Interface web responsive : portefeuille, évolution, marché, ordres au marché, limités et stop, historique, ouverture de compte. Elle s'installe sur l'écran d'accueil comme une application (manifeste web). |
 | **Ordinateur avec Java** | `./lancer.sh` | L'application **trouve le serveur tout seul** par diffusion UDP, sans saisir d'adresse. Le bouton *Rechercher* de l'accueil relance la recherche. |
 
 Les mises à jour arrivent en direct des deux côtés :
@@ -162,6 +190,14 @@ Les mises à jour arrivent en direct des deux côtés :
 Un ordre passé depuis un téléphone fait donc bouger, en même temps, la salle de marché
 ouverte sur un ordinateur.
 
+**HTTPS.** Au premier démarrage, le serveur crée un certificat auto-signé pour son
+adresse (avec l'outil `keytool` du JDK) et le range dans `donnees/`. Il le recrée si
+l'adresse change. Le navigateur affiche un avertissement à la première visite, puisque
+aucune autorité ne l'a signé. L'empreinte SHA-256 affichée dans le journal du serveur
+permet de vérifier, depuis le téléphone, qu'il s'agit bien du bon certificat. Une fois
+accepté, mots de passe et jetons de session ne circulent plus en clair sur le Wi-Fi.
+Le QR code reste en HTTP (sans avertissement) tant que HTTPS n'est pas `obligatoire`.
+
 **Pare-feu.** Si la machine serveur a un pare-feu, il faut autoriser ces ports :
 
 | Port | Usage |
@@ -169,12 +205,94 @@ ouverte sur un ordinateur.
 | `1099/tcp` | Registre et objets RMI du serveur |
 | `1100/tcp` | Rappels vers les postes Java (sur chaque poste) |
 | `8080/tcp` | Interface web |
+| `8443/tcp` | Interface web en HTTPS |
 | `4446/udp` | Découverte automatique |
 
 ```bash
-sudo ufw allow 1099:1100/tcp && sudo ufw allow 8080/tcp && sudo ufw allow 4446/udp      # ufw
-sudo firewall-cmd --add-port={1099-1100/tcp,8080/tcp,4446/udp} --permanent && sudo firewall-cmd --reload   # firewalld
+sudo ufw allow 1099:1100/tcp && sudo ufw allow 8080/tcp && sudo ufw allow 8443/tcp && sudo ufw allow 4446/udp      # ufw
+sudo firewall-cmd --add-port={1099-1100/tcp,8080/tcp,8443/tcp,4446/udp} --permanent && sudo firewall-cmd --reload   # firewalld
 ```
+
+## Stack technique
+
+Cotalis repose d'abord sur le **JDK** : RMI, Swing, le serveur HTTP(S) intégré, JDBC,
+la cryptographie et TLS en font partie. Six jars de quatre projets (FlatLaf, JSVG,
+H2, QR Code generator) s'y ajoutent, tous embarqués dans `lib/` : il n'y a ni serveur d'application, ni base à installer, ni
+étape de compilation côté web, et tout fonctionne sur un réseau local sans Internet.
+
+| En chiffres | |
+|---|---|
+| Code Java | ≈ 11 400 lignes en 76 fichiers, plus ≈ 1 500 lignes de tests |
+| Interface web | ≈ 1 400 lignes de HTML, CSS et JavaScript, sans dépendance |
+| Artefacts | `bourse.jar` ≈ 360 Ko, plus 6,4 Mo de bibliothèques dans `lib/` |
+
+### Par couche
+
+| Couche | Technologie | Version | Rôle dans Cotalis |
+|---|---|---|---|
+| **Langage** | Java (OpenJDK) | 17 LTS | Records pour les objets échangés, `switch` en expression, blocs de texte pour le SQL |
+| **Communication entre JVM** | Java RMI (`java.rmi`) | JDK | Contrat typé `BourseService` / `BanqueService`, rappels `ObservateurCours` / `ObservateurCompte` pour le temps réel |
+| **Sécurité RMI** | `ObjectInputFilter` (JEP 290) | JDK | Liste blanche des classes désérialisables, limites de taille et de profondeur |
+| **Découverte** | UDP broadcast (`DatagramSocket`) | JDK | Les postes trouvent le serveur sans saisir d'adresse |
+| **Interface de bureau** | Swing (`java.desktop`) | JDK | Fenêtre unique, écrans, composants dessinés sur mesure (`Graphics2D`) |
+| | FlatLaf | 3.8 | Thèmes clair et sombre modernes, styles par composant |
+| | FlatLaf Extras + JSVG | 3.8 · 2.2.0 | Icônes SVG recolorées à la volée |
+| | Inter (FlatLaf Fonts) | 4.1 | Police de l'interface, en SemiBold pour les montants |
+| | Nayuki QR Code generator | 1.8.0 | QR code de l'interface web sur l'accueil |
+| **Serveur web** | `com.sun.net.httpserver` (`jdk.httpserver`) | JDK | `HttpServer` et `HttpsServer` : fichiers statiques, API JSON, flux SSE |
+| **Interface web** | HTML, CSS, JavaScript natif | — | Une page, routage par `#hash`, graphiques SVG faits main, `EventSource` pour le direct, manifeste d'application web |
+| **Base de données** | H2 (embarquée, JDBC) | 2.4.240 | Fichier `donnees/cotalis.mv.db`, mode `AUTO_SERVER` pour l'interroger à chaud |
+| **Cryptographie** | JCA / JSSE (`javax.crypto`, `javax.net.ssl`) | JDK | PBKDF2-HMAC-SHA256, `SecureRandom` pour les jetons, TLS pour HTTPS |
+| | `keytool` | JDK | Création du certificat auto-signé (clé EC P-256) au premier démarrage |
+| **Tests** | JUnit Jupiter | 6.1.3 | 64 tests unitaires et d'intégration |
+| | `java.net.http.HttpClient` | JDK | Appels réels à l'API web, en HTTP et en HTTPS |
+| **Construction** | `lancer.sh` (`javac` + `jar`) | — | Compile et lance, sans Maven |
+| | Maven + Surefire | 3.6.1 (Surefire) | Dépendances et tests (`mvn test`) |
+
+Modules du JDK utilisés : `java.base`, `java.desktop`, `java.rmi`, `java.sql`,
+`jdk.httpserver`, et `java.net.http` pour les tests.
+
+### Dépendances
+
+| Bibliothèque | Fichier | Taille | Licence |
+|---|---|---|---|
+| [FlatLaf](https://www.formdev.com/flatlaf/) | `lib/flatlaf.jar` | 1,0 Mo | Apache 2.0 |
+| FlatLaf Extras | `lib/flatlaf-extras.jar` | 120 Ko | Apache 2.0 |
+| [JSVG](https://github.com/weisJ/jsvg) (requis par FlatLaf Extras) | `lib/jsvg.jar` | 780 Ko | MIT |
+| [Inter](https://rsms.me/inter/), via FlatLaf Fonts | `lib/flatlaf-fonts-inter.jar` | 1,9 Mo | SIL OFL 1.1 |
+| [H2 Database](https://www.h2database.com/) | `lib/h2.jar` | 2,6 Mo | MPL 2.0 / EPL 1.0 |
+| [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) | `lib/qrcodegen.jar` | 37 Ko | MIT |
+| [JUnit](https://junit.org/) (tests seulement) | via Maven | — | EPL 2.0 |
+
+Les versions sont fixées dans `pom.xml`. Si un jar manque dans `lib/`, `lancer.sh` le
+télécharge avec `mvn dependency:copy-dependencies`, puis il n'y a plus besoin de réseau.
+L'interface web ne charge rien depuis l'extérieur : ni CDN, ni police distante, ni
+script tiers.
+
+### Pourquoi ces choix
+
+| Choix | Raison | Ce qu'on accepte en échange |
+|---|---|---|
+| **RMI** plutôt que REST ou gRPC entre postes Java | Un seul contrat Java partagé, des objets typés, des rappels serveur → poste natifs pour le temps réel | Réservé aux clients Java, non chiffré : d'où l'interface web pour les autres appareils et le filtre de désérialisation |
+| **Serveur HTTP du JDK** plutôt que Spring ou Jetty | Aucune dépendance, démarre en quelques millisecondes dans la même JVM que le marché, partage directement les objets `Banque` et `Marche` | Routage et JSON écrits à la main (`Json`, `ServeurWeb`) |
+| **SSE** plutôt que WebSocket | Le flux ne va que du serveur vers le navigateur ; `EventSource` se reconnecte seul et passe par le serveur HTTP du JDK | Les ordres passent par des requêtes POST classiques |
+| **JavaScript natif** plutôt qu'un framework | Pas de compilation, pas de `node_modules`, fonctionne hors ligne, compatible avec une CSP stricte (aucun script en ligne) | Rendu par chaînes de gabarits, à garder simple |
+| **H2 embarquée** plutôt que PostgreSQL | Rien à installer, base dans un seul fichier, vrai SQL et transactions, migration du schéma au démarrage | Un seul serveur écrit dans la base (pas de grappe) |
+| **FlatLaf** pour Swing | Rendu moderne, thème sombre, SVG, sans quitter Swing ni ajouter JavaFX | Composants avancés (graphiques, donut, KPI) dessinés sur mesure |
+| **Certificat auto-signé** pour HTTPS | Fonctionne sur un réseau local sans nom de domaine ni autorité de certification | Avertissement du navigateur à la première visite ; l'empreinte affichée permet de vérifier |
+
+### Prérequis
+
+| Pour | Il faut |
+|---|---|
+| Lancer l'application ou le serveur | Un **JDK 17 ou plus récent** (`javac`, plus `keytool` pour HTTPS) |
+| Lancer les tests | Maven 3 |
+| Utiliser l'interface web | N'importe quel navigateur récent (Chrome, Firefox, Safari, Edge, y compris mobiles) |
+| Rejoindre le serveur depuis un autre appareil | Le même réseau local, et les ports ouverts (voir [Pare-feu](#accès-depuis-tous-les-appareils)) |
+
+Testé avec OpenJDK 17 et Maven 3 sous Linux. Le code ne dépend d'aucune
+particularité du système d'exploitation : `lancer.sh` est propre aux systèmes de type
+Unix, mais `java -jar bourse.jar` fonctionne partout.
 
 ## Architecture
 
@@ -183,7 +301,7 @@ flowchart LR
     subgraph Serveur["JVM serveur"]
         direction TB
         REG[(Registre RMI<br/>:1099)]
-        WEB[ServeurWeb<br/>API JSON · SSE<br/>:8080]
+        WEB[ServeurWeb<br/>API JSON · SSE<br/>:8080 · HTTPS :8443]
         UDP[Découverte<br/>UDP :4446]
         M[Marche<br/>cotation · exécution · coupons]
         BA[Banque<br/>BanqueAlpha]
@@ -193,8 +311,8 @@ flowchart LR
         BN --> M
         WEB --> BA
         WEB --> M
-        M -. écritures asynchrones .-> DB
-        BA -. écritures asynchrones .-> DB
+        M -. fil d'écriture .-> DB
+        BA -. fil d'écriture .-> DB
     end
 
     C1[Client bancaire Java]:::poste -- "BanqueService<br/>ordres, compte" --> BA
@@ -217,14 +335,15 @@ Le flux d'un ordre de gros porteur se déroule ainsi :
 2. Le `Titre` exécute l'ordre et son cours bouge.
 3. Le `Marche` diffuse les nouveaux cours, et chaque `Banque` revalorise les comptes de ses clients connectés.
 4. Les postes Java reçoivent les nouveaux cours et comptes par rappel RMI, les navigateurs par le flux SSE, sans interroger le serveur.
-5. Le nouvel état du compte et l'ordre exécuté sont écrits en base par un fil dédié.
+5. Le nouvel état du compte et l'ordre exécuté sont écrits en base par un fil dédié ; l'ordre n'est confirmé au gros porteur qu'une fois l'écriture terminée.
+6. Chaque banque vérifie au passage les ordres en attente de ses clients et exécute ceux que le nouveau cours déclenche.
 
 | Paquetage | Rôle |
 |---|---|
 | `bourse.commun` | Interfaces distantes (`BourseService`, `BanqueService`, observateurs) et objets échangés, des records sérialisables. |
 | `bourse.serveur` | Marché, titres, banques, comptes, portefeuilles, persistance H2, et point d'entrée du serveur. |
-| `bourse.web` | Serveur HTTP du JDK : fichiers de l'interface web, API JSON, flux en direct (SSE). |
-| `bourse.reseau` | Adresse annoncée sur le réseau local, ports, découverte UDP des serveurs. |
+| `bourse.web` | Serveur HTTP et HTTPS du JDK : fichiers de l'interface web, API JSON, flux en direct (SSE), certificat auto-signé. |
+| `bourse.reseau` | Adresse annoncée sur le réseau local, ports, découverte UDP des serveurs, filtre de désérialisation RMI. |
 | `bourse.gui` | Interface Swing + FlatLaf : fenêtre unique (`Lanceur`) qui affiche les écrans (`Ecran*`) avec historique de navigation, et une vingtaine de composants animés sur mesure. |
 | `bourse.porteur` | Stratégie du gros porteur, utilisable en console ou depuis l'interface. |
 | `bourse.client` | Clients en console. |
@@ -235,7 +354,8 @@ Le serveur utilise une base **H2 embarquée**, stockée dans `donnees/cotalis.mv
 n'y a rien à installer ni à démarrer :
 
 - au premier lancement, la base est créée avec les comptes de démonstration ;
-- aux lancements suivants, tout est rechargé : comptes, mots de passe (empreintes), portefeuilles, positions, historique, gros porteurs, cours, et les 300 derniers points de chaque courbe.
+- aux lancements suivants, tout est rechargé : comptes, mots de passe (empreintes), portefeuilles, positions, historique, ordres en attente, gros porteurs, cours, les 300 derniers points de chaque courbe et les points d'évolution de chaque compte ;
+- une base créée par une version antérieure (montants en virgule flottante, empreintes SHA-256) est migrée au démarrage : colonnes converties en `DECIMAL(19, 2)`, et chaque ancienne empreinte remplacée par une empreinte PBKDF2 à la prochaine connexion réussie.
 
 ```mermaid
 erDiagram
@@ -243,6 +363,8 @@ erDiagram
     portefeuille ||--o{ ligne_portefeuille : contient
     compte ||--o{ operation_compte : "historique"
     compte ||--o{ ordre : "ordres exécutés"
+    compte ||--o{ ordre_attente : "ordres limités et stop"
+    compte ||--o{ valeur_historique : "évolution"
     titre ||--o{ cours_historique : "courbe"
     compte {
         bigint id PK
@@ -250,8 +372,9 @@ erDiagram
         varchar etablissement "banque"
         varchar identifiant
         varbinary sel
-        varbinary empreinte "SHA-256 salé"
-        double liquidites
+        varbinary empreinte "PBKDF2-HMAC-SHA256"
+        int iterations
+        decimal liquidites "au centime"
     }
     ligne_portefeuille {
         varchar code
@@ -261,10 +384,17 @@ erDiagram
     ordre {
         varchar sens
         bigint quantite
-        double prix
-        double frais
+        decimal prix
+        decimal frais
         double cours_avant
         double cours_apres
+    }
+    ordre_attente {
+        bigint id
+        varchar type "LIMITE ou STOP"
+        varchar sens
+        bigint quantite
+        decimal prix
     }
     titre {
         varchar code PK
@@ -273,11 +403,12 @@ erDiagram
     }
 ```
 
-Les écritures ne ralentissent jamais un ordre :
+Les écritures sont durables sans bloquer les autres clients :
 
 1. L'état du compte est copié sous son verrou.
-2. Un fil unique écrit cette copie dans une transaction, dans l'ordre des opérations.
-3. À l'arrêt, les écritures en attente sont terminées avant la fermeture de la base.
+2. Un fil unique écrit cette copie dans une transaction, dans l'ordre des opérations (`WRITE_DELAY=0` : pas de tampon d'écriture côté H2).
+3. Une fois le verrou relâché, l'opération attend que sa copie soit écrite avant d'être confirmée. Un ordre, un dépôt ou une ouverture de compte annoncés comme réussis survivent donc à une coupure de courant juste après.
+4. À l'arrêt, les écritures en attente sont terminées avant la fermeture de la base.
 
 On peut interroger la base pendant que le serveur tourne, grâce au mode `AUTO_SERVER` :
 
@@ -298,6 +429,35 @@ bien qu'un gros ordre paie son propre impact.
 - L'ordre d'un particulier ne déplace presque rien.
 - Une tranche de gros porteur déplace le cours de 1 à 8 %.
 - Le contrôle de la provision et le déplacement du cours forment une seule opération atomique : un ordre refusé ne touche jamais au cours.
+</details>
+
+<details>
+<summary><b>Argent au centime</b></summary>
+
+Liquidités, frais et montants sont des entiers en **centimes** (`long`) côté serveur, et des
+`DECIMAL(19, 2)` en base. Le prix d'exécution est arrondi au centime avant le calcul du
+montant. Après des milliers d'opérations, le solde reste donc exact au centime, ce que
+les `double` ne garantissent pas (0,1 + 0,2 ≠ 0,3).
+
+Les saisies absurdes sont refusées : montant non fini, négatif ou supérieur à 10 M€,
+quantité hors de 1 à 100 millions.
+</details>
+
+<details>
+<summary><b>Ordres à cours limité et stop</b></summary>
+
+| Type | Achat | Vente |
+|---|---|---|
+| **Limite** | exécuté dès que le prix d'exécution prévu est **au plus** la limite | exécuté dès qu'il est **au moins** la limite |
+| **Stop** | déclenché quand le cours **monte** jusqu'au seuil | déclenché quand le cours **baisse** jusqu'au seuil (stop-loss) |
+
+La banque garde les ordres en attente (20 au plus par compte) et les vérifie à chaque
+diffusion des cours, sur le fil de diffusion. Un ordre déclenché passe par le même chemin
+qu'un ordre au marché : même verrou, mêmes frais, même contrôle de provision. Pour un
+ordre limité, la limite est revérifiée sous le verrou du titre : si un autre ordre a
+déplacé le cours entre-temps, l'ordre reste en attente. Si les fonds ou les titres
+manquent au moment du déclenchement, l'ordre est annulé et une ligne l'explique dans
+l'historique. Les ordres en attente sont enregistrés en base et survivent au redémarrage.
 </details>
 
 <details>
@@ -343,10 +503,13 @@ Les ordres arrivent sur des threads RMI concurrents.
 <details>
 <summary><b>Sécurité</b></summary>
 
-- Les mots de passe sont salés et hachés en SHA-256.
-- Les sessions passent par des jetons aléatoires.
+- **Mots de passe** : PBKDF2-HMAC-SHA256, sel aléatoire de 16 octets, 210 000 itérations. Les empreintes plus faibles d'une ancienne version sont renforcées à la connexion suivante. Un identifiant inconnu coûte le même calcul qu'un vrai, pour ne pas révéler par le temps de réponse quels comptes existent.
+- **Gros porteurs** : chaque compte a son mot de passe ; le capital initial est borné (100 000 € à 100 M€).
+- **Sessions** : jetons aléatoires de 256 bits. Elles expirent après 30 minutes d'inactivité (un poste abonné au direct reste actif) et au bout de 24 heures dans tous les cas. La déconnexion coupe aussi les abonnements du jeton.
+- **Tentatives limitées** : après 5 mots de passe faux en 15 minutes, l'identifiant est bloqué 30 s, puis deux fois plus longtemps à chaque récidive (15 minutes au plus). Une même adresse est limitée à 20 échecs, et à 5 ouvertures de compte par tranche de 10 minutes.
+- **RMI** : un filtre de désérialisation, installé pour tout le processus, n'accepte que les classes du contrat (`bourse.commun`), les types de base du JDK et la mécanique RMI, avec des limites de taille et de profondeur. Un appareil malveillant du réseau ne peut pas faire instancier une classe arbitraire du classpath (attaque par « gadget »).
+- **Web** : en-têtes `Content-Security-Policy` stricte (aucun script en ligne), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `nosniff`. Chemins hors du dossier web refusés, JSON échappé, session obligatoire pour toute route privée, réponse 401 dès qu'une session expire. HTTPS en option (voir plus haut).
 - Aucune vente à découvert n'est possible.
-- L'API web n'expose que les routes prévues : chemins hors du dossier web refusés, JSON échappé, et une session obligatoire pour toute route privée.
 </details>
 
 <details>
@@ -367,15 +530,18 @@ l'objet. Cotalis traite le problème des deux côtés :
 mvn test
 ```
 
-Il y a **26 tests JUnit**. Ils couvrent :
+Il y a **64 tests JUnit**. Ils couvrent :
 
-- le modèle de prix : impact proportionnel, prix moyen, plafond, refus d'un ordre hors budget, prix actuariel, historique ;
+- le modèle de prix : impact proportionnel, prix moyen, plafond, prix au centime, refus d'un ordre hors budget sans toucher au cours, prix actuariel, historique ;
 - les règles métier : frais et PRU, vente à découvert refusée, provision insuffisante, coupons ;
-- la connexion ;
-- l'influence d'un gros porteur sur la valeur des portefeuilles de tous les clients ;
-- la concurrence ;
-- la **persistance** : un redémarrage complet retrouve comptes, portefeuilles, positions, historique, cours, gros porteurs et mots de passe ; les ouvertures de compte sont enregistrées ; chaque ordre est journalisé ;
-- l'**API web** : parcours client complet, sessions et refus, ouverture de compte, flux en direct ;
+- l'**argent** : aucune dérive après 2 000 opérations, saisies invalides refusées, achat au centime près, quantités absurdes ;
+- les **ordres conditionnels** : achat limité, stop-loss, annulation, déclenchement sans fonds, placements refusés, courbe d'évolution ;
+- la **sécurité** : PBKDF2 et migration des anciennes empreintes, robustesse des mots de passe, expiration des sessions (horloge simulée), blocage après 5 échecs puis doublement, comptes de gros porteurs protégés ;
+- le **filtre de désérialisation**, en mémoire et lors d'un aller-retour RMI réel (registre, appels, exceptions, rappels) ;
+- l'influence d'un gros porteur sur la valeur des portefeuilles de tous les clients, et la concurrence ;
+- la **persistance** : redémarrage complet (comptes, portefeuilles, historique, cours, gros porteurs, ordres en attente, évolution, empreintes), opération confirmée déjà lisible en base, migration d'une base de l'ancienne version ;
+- l'**API web** : parcours client, sessions et 401, ouverture de compte, flux en direct, en-têtes de sécurité, limitation des tentatives, ordres limités, évolution, **HTTPS** (certificat créé, réutilisé, recréé si l'adresse change ; redirection) ;
+- la **navigation** de la fenêtre unique (retours, onglets, étapes inutiles sautées, historique borné) ;
 - la **découverte réseau** par diffusion UDP.
 
 ## Structure du projet
@@ -394,7 +560,7 @@ Il y a **26 tests JUnit**. Ils couvrent :
 │   └── client/               clients console
 ├── src/main/resources/
 │   └── bourse/web/           interface web (HTML, CSS, JavaScript sans dépendance)
-├── donnees/                  base H2 (créée au premier lancement, ignorée par git)
+├── donnees/                  base H2 et certificat HTTPS (créés au premier lancement, ignorés par git)
 ├── src/test/java/            tests JUnit
 ├── branding/                 kit de marque (SVG + PNG)
 └── docs/                     bannière, captures, démos animées
@@ -431,8 +597,10 @@ devient blanc en thème sombre.
 ## Choix et limites
 
 - Les sessions restent en mémoire : après un redémarrage du serveur, il faut se reconnecter. Les données, elles, sont conservées.
+- Les ordres en attente sont vérifiés à chaque cotation (toutes les 2 s par défaut) et à chaque ordre d'un gros porteur, pas en continu : un cours qui traverse la limite puis revient entre deux vérifications ne déclenche pas l'ordre.
 - La maturité des obligations reste fixe pendant la simulation.
-- Ni RMI ni HTTP ne sont chiffrés. Le projet est conçu pour un réseau local de confiance ou un contexte pédagogique. Pour l'exposer au-delà, il faudrait un proxy HTTPS et TLS pour RMI.
+- L'interface web peut passer en HTTPS, mais avec un certificat auto-signé (avertissement du navigateur à la première visite). RMI n'est pas chiffré : les postes Java sont faits pour un réseau local de confiance. Le filtre de désérialisation empêche l'exécution de code à distance, pas l'écoute du trafic. Pour exposer Cotalis sur Internet, il faudrait un vrai certificat et TLS pour RMI.
+- Un client ne peut pas lancer deux sessions dans la même application Java (une session par fenêtre, par choix de conception) ; d'autres postes ou l'interface web permettent plusieurs clients simultanés.
 - Tous les titres sont fictifs : Nexa Technologies, Énergies Boréales, Delta Aéronautique…
 
 ## Auteur

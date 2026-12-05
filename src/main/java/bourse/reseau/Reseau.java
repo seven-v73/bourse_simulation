@@ -39,7 +39,37 @@ public final class Reseau {
 
     private static final String PROPRIETE_HOTE = "java.rmi.server.hostname";
 
+    /**
+     * Classes acceptées à la désérialisation (appels et réponses RMI) : le contrat de
+     * l'application, les types de base du JDK et la mécanique RMI. Tout le reste est
+     * refusé, ainsi que les flux anormalement gros ou profonds : un appareil malveillant
+     * du réseau ne peut pas faire instancier une classe arbitraire présente sur le
+     * classpath (attaque par « gadget » de désérialisation).
+     */
+    static final String FILTRE = String.join(";",
+            "maxdepth=20", "maxrefs=100000", "maxbytes=10000000", "maxarray=1000000",
+            "bourse.commun.*",
+            "java.lang.*", "java.lang.reflect.Proxy", "java.util.*", "java.time.*", "java.rmi.**", "java.net.InetAddress",
+            "java.net.Inet4Address", "java.net.Inet6Address", "java.net.InetAddress$*",
+            "sun.rmi.**", "jdk.proxy*", "com.sun.proxy.*",
+            "!*");
+
     private Reseau() {
+    }
+
+    /**
+     * Installe le filtre de désérialisation pour tout le processus (une seule fois).
+     * À appeler au démarrage, avant tout échange RMI.
+     */
+    public static synchronized void filtrerDeserialisation() {
+        if (java.io.ObjectInputFilter.Config.getSerialFilter() != null) {
+            return; // déjà installé (ou imposé par -Djdk.serialFilter)
+        }
+        try {
+            java.io.ObjectInputFilter.Config.setSerialFilter(java.io.ObjectInputFilter.Config.createFilter(FILTRE));
+        } catch (IllegalStateException deja) {
+            // un filtre a été installé entre-temps
+        }
     }
 
     /**
@@ -118,6 +148,7 @@ public final class Reseau {
      * cette JVM héberge aussi le serveur).
      */
     public static void preparerClient(String hote) {
+        filtrerDeserialisation();
         if (System.getProperty(PROPRIETE_HOTE) == null) {
             System.setProperty(PROPRIETE_HOTE, estLocale(hote) ? "localhost" : adresseVers(hote));
         }

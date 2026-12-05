@@ -56,14 +56,14 @@ class MarcheTest {
         Client c = banque.ouvrirCompte("alice", "Alice", "secret", 10_000);
         ExecutionOrdre e = banque.ordre(c, null, "NEXA", Sens.ACHAT, 10);
 
-        double brut = e.prixUnitaire() * 10;
-        double frais = Math.max(1.5, brut * 0.002);
-        assertEquals(frais, e.frais(), EPS);
+        long brut = Math.round(e.prixUnitaire() * 100) * 10; // centimes
+        long frais = Math.max(150, Math.round(brut * 0.002));
+        assertEquals(frais / 100.0, e.frais(), EPS);
         EtatCompte etat = c.etat(marche, "BanqueTest");
-        assertEquals(10_000 - brut - frais, etat.liquidites(), EPS);
+        assertEquals((1_000_000 - brut - frais) / 100.0, etat.liquidites(), EPS);
         PositionInfo p = position(etat, "NEXA");
         assertEquals(10, p.quantite());
-        assertEquals((brut + frais) / 10, p.prixRevient(), EPS);
+        assertEquals((brut + frais) / 100.0 / 10, p.prixRevient(), EPS);
     }
 
     @Test
@@ -80,7 +80,7 @@ class MarcheTest {
     void provisionInsuffisante() throws Exception {
         Client c = banque.ouvrirCompte("claire", "Claire", "secret", 500);
         assertThrows(BourseException.class, () -> banque.ordre(c, null, "NEXA", Sens.ACHAT, 10));
-        assertEquals(500, c.getLiquidites(), EPS);
+        assertEquals(500, c.liquidites() / 100.0, EPS);
     }
 
     @Test
@@ -88,9 +88,9 @@ class MarcheTest {
     void venteTotale() throws Exception {
         Client c = banque.ouvrirCompte("dan", "Dan", "secret", 10_000);
         banque.ordre(c, null, "NEXA", Sens.ACHAT, 20);
-        double avant = c.getLiquidites();
+        double avant = c.liquidites() / 100.0;
         ExecutionOrdre e = banque.ordre(c, null, "NEXA", Sens.VENTE, 20);
-        assertEquals(avant + e.montantNet(), c.getLiquidites(), EPS);
+        assertEquals(avant + e.montantNet(), c.liquidites() / 100.0, EPS);
         assertTrue(c.etat(marche, "BanqueTest").portefeuilles().get(0).positions().isEmpty());
     }
 
@@ -103,9 +103,9 @@ class MarcheTest {
         }
         banque.ordre(c, null, "ET10", Sens.ACHAT, 3);
         banque.ordre(c, "PEA", "ET10", Sens.ACHAT, 2);
-        double avant = c.getLiquidites();
+        double avant = c.liquidites() / 100.0;
         banque.couponDetache((Obligation) marche.titre("ET10"));
-        assertEquals(avant + 5 * 40, c.getLiquidites(), EPS);
+        assertEquals(avant + 5 * 40, c.liquidites() / 100.0, EPS);
     }
 
     @Test
@@ -126,7 +126,7 @@ class MarcheTest {
         banque.ordre(c, null, "NEXA", Sens.ACHAT, 100);
         double valeurAvant = c.etat(marche, "BanqueTest").valeurTitres();
 
-        String jeton = marche.connecterGrosPorteur("Fonds", 50_000_000);
+        String jeton = marche.connecterGrosPorteur("Fonds", "fonds-secret", 50_000_000);
         ExecutionOrdre e = marche.ordreGrosPorteur(jeton, "NEXA", Sens.ACHAT, 250_000); // impact 5 %
         assertEquals(5, e.impactPourcent(), 1e-6);
         double valeurApres = c.etat(marche, "BanqueTest").valeurTitres();

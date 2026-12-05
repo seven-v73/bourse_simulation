@@ -61,6 +61,7 @@ public class ServeurBourse {
         }
         // Adresse inscrite dans les souches RMI, et délai maximal d'un rappel vers un poste.
         System.setProperty("java.rmi.server.hostname", hote);
+        Reseau.filtrerDeserialisation();
         System.setProperty("sun.rmi.transport.tcp.responseTimeout", "5000");
 
         // Le registre d'abord : si le port est pris, on échoue avant d'ouvrir la base.
@@ -87,6 +88,9 @@ public class ServeurBourse {
         } catch (java.io.IOException e) {
             System.out.printf("[Web] Port %d indisponible : interface web désactivée (%s)%n", portWeb, e.getMessage());
         }
+        if (web != null) {
+            activerHttps(web, hote, portWeb);
+        }
         boolean annonce = Decouverte.repondre(hote, port, web == null ? 0 : web.port());
 
         ServeurWeb webFinal = web;
@@ -110,6 +114,40 @@ public class ServeurBourse {
                 : "Découverte automatique indisponible (port " + Reseau.PORT_DECOUVERTE + " déjà pris).");
         System.out.println("Comptes de démonstration : alice/alice et bob/bob (BanqueAlpha), claire/claire (CreditNord)");
         return marche;
+    }
+
+    /**
+     * HTTPS selon {@code -Dcotalis.web.https} : {@code non}, {@code oui} (par défaut : HTTP
+     * et HTTPS côte à côte) ou {@code obligatoire} (HTTP redirige vers HTTPS). Port :
+     * {@code -Dcotalis.web.portHttps} (par défaut 8443, ou port web + 363).
+     */
+    private static void activerHttps(ServeurWeb web, String hote, int portWeb) {
+        String mode = System.getProperty("cotalis.web.https", "oui").trim().toLowerCase();
+        if (mode.equals("non")) {
+            return;
+        }
+        int port = Integer.getInteger("cotalis.web.portHttps", portWeb == 0 ? 0 : portWeb + 363);
+        try {
+            bourse.web.Certificat c = bourse.web.Certificat.preparer(dossierDonnees(), hote);
+            int p = web.activerHttps(port, c.contexte(), mode.equals("obligatoire"));
+            adresseWebSecurisee = "https://" + hote + ":" + p;
+            if (mode.equals("obligatoire")) {
+                adresseWeb = adresseWebSecurisee;
+            }
+            System.out.printf("[Web] HTTPS actif : %s%s%n", adresseWebSecurisee,
+                    mode.equals("obligatoire") ? " (HTTP redirigé)" : "");
+            System.out.printf("[Web] Certificat auto-signé%s, empreinte SHA-256 :%n      %s%n",
+                    c.nouveau() ? " créé" : "", c.empreinte());
+        } catch (Exception e) {
+            System.out.println("[Web] HTTPS indisponible, interface en HTTP seulement : " + e.getMessage());
+        }
+    }
+
+    private static volatile String adresseWebSecurisee;
+
+    /** Adresse HTTPS de l'interface web (null : HTTPS inactif). */
+    public static String adresseWebSecurisee() {
+        return adresseWebSecurisee;
     }
 
     /**

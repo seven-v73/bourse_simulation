@@ -280,7 +280,11 @@ final class PosteGrosPorteur extends JPanel {
             } finally {
                 compteEnCours = false;
             }
-        }, this::appliquerCompte, ex -> { });
+        }, this::appliquerCompte, ex -> {
+            if (ex instanceof bourse.commun.SessionExpiree) {
+                ecran.sessionExpiree(ex.getMessage());
+            }
+        });
     }
 
     private void appliquerCompte(EtatCompte e) {
@@ -325,6 +329,12 @@ final class PosteGrosPorteur extends JPanel {
             Toast.afficher(this, sens == Sens.ACHAT ? Toast.Genre.SUCCES : Toast.Genre.INFO,
                     (sens == Sens.ACHAT ? "Bloc acheté : " : "Bloc vendu : ") + Ui.entier(q) + " " + code,
                     "Impact sur le cours : " + Ui.pourcent(e.impactPourcent()));
+        }, ex -> {
+            if (ex instanceof bourse.commun.SessionExpiree) {
+                ecran.sessionExpiree(ex.getMessage());
+            } else {
+                Ui.erreur(this, ex);
+            }
         });
     }
 
