@@ -29,9 +29,11 @@ machines.
 
 ## Sommaire
 
+- [Sommaire](#sommaire)
 - [Fonctionnalités](#fonctionnalités)
 - [Captures d'écran](#captures-décran)
 - [Démarrage rapide](#démarrage-rapide)
+  - [Autres modes](#autres-modes)
 - [Accès depuis tous les appareils](#accès-depuis-tous-les-appareils)
 - [Architecture](#architecture)
 - [Base de données](#base-de-données)
@@ -40,6 +42,7 @@ machines.
 - [Structure du projet](#structure-du-projet)
 - [Identité visuelle](#identité-visuelle)
 - [Choix et limites](#choix-et-limites)
+- [Auteur](#auteur)
 
 ## Fonctionnalités
 
@@ -434,4 +437,4 @@ devient blanc en thème sombre.
 
 ## Auteur
 
-**Votre nom** · [Portfolio](https://exemple.com) · [LinkedIn](https://www.linkedin.com/in/votre-profil) · [GitHub](https://github.com/votre-compte)
+**Victoire SAWADOGO** · [Portfolio](https://www.victoiresawadogo.com) · [LinkedIn](https://www.linkedin.com/in/victoire-sawadogo-679113253/) · [GitHub](https://github.com/seven-v73/)
