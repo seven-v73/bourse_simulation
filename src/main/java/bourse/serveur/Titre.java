@@ -1,0 +1,154 @@
+package bourse.serveur;
+
+import bourse.commun.InfoTitre;
+import bourse.commun.Sens;
+import bourse.commun.TypeTitre;
+
+import java.util.Random;
+
+/**
+ * Titre coté sur le marché. Toutes les opérations sur le cours sont synchronisées :
+ * la cotation périodique et les ordres concurrents ne peuvent pas s'entrelacer.
+ *
+ * <p>Modèle d'impact de marché : un ordre de {@code q} titres déplace le cours de
+ * {@code COEF_IMPACT * q / liquidite} (en relatif), plafonné à {@code IMPACT_MAX}.
+ * Le prix d'exécution est la moyenne du cours avant et après l'ordre : un gros ordre
+ * « mange » le carnet et paie donc un prix moyen défavorable.
+ */
+public abstract class Titre {
+
+    static final double COEF_IMPACT = 0.2;
+    static final double IMPACT_MAX = 0.15;
+
+    protected final String code;
+    protected final String libelle;
+    /** Volume « absorbable » par le marché : plus il est faible, plus le titre est sensible aux gros ordres. */
+    protected final long liquidite;
+    protected double cours;
+    protected double coursOuverture;
+
+    /** Derniers cours (tampon circulaire), pour tracer les courbes dès l'ouverture d'une fenêtre. */
+    private static final int TAILLE_HISTORIQUE = 300;
+    private final double[] historique = new double[TAILLE_HISTORIQUE];
+    private int nbPoints;
+    private int prochain;
+
+    protected Titre(String code, String libelle, long liquidite) {
+        this.code = code;
+        this.libelle = libelle;
+        this.liquidite = liquidite;
+    }
+
+    public String getCode() {
+        return code;
+    }
+
+    public String getLibelle() {
+        return libelle;
+    }
+
+    public abstract TypeTitre type();
+
+    /** Caractéristiques propres affichées aux clients. */
+    protected abstract String details();
+
+    /** Évolution aléatoire du cours lors d'un pas de cotation. */
+    protected abstract void evoluer(Random alea);
+
+    /** Applique un choc relatif sur le cours (+0,02 = +2 %). */
+    protected abstract void appliquerImpact(double impactRelatif);
+
+    public synchronized double getCours() {
+        return cours;
+    }
+
+    synchronized void pasDeCotation(Random alea) {
+        evoluer(alea);
+        enregistrer();
+    }
+
+    private void enregistrer() {
+        ajouterPoint(cours);
+    }
+
+    private void ajouterPoint(double valeur) {
+        historique[prochain] = valeur;
+        prochain = (prochain + 1) % TAILLE_HISTORIQUE;
+        nbPoints = Math.min(nbPoints + 1, TAILLE_HISTORIQUE);
+    }
+
+    /** Variable d'état propre au type (valeur fondamentale, rendement), pour la persistance. */
+    protected abstract double etatInterne();
+
+    protected abstract void restaurerEtatInterne(double valeur);
+
+    /** {cours, cours d'ouverture, état interne}, lus de façon cohérente. */
+    synchronized double[] etatPersistant() {
+        return new double[]{cours, coursOuverture, etatInterne()};
+    }
+
+    /** Recharge l'état enregistré en base, avant le démarrage de la cotation. */
+    synchronized void restaurer(double cours, double coursOuverture, double etatInterne, double[] points) {
+        this.cours = cours;
+        this.coursOuverture = coursOuverture;
+        restaurerEtatInterne(etatInterne);
+        nbPoints = 0;
+        prochain = 0;
+        for (double v : points) {
+            ajouterPoint(v);
+        }
+    }
+
+    /** Historique des cours, du plus ancien au plus récent. */
+    public synchronized double[] historique() {
+        double[] res = new double[nbPoints];
+        int debut = (prochain - nbPoints + TAILLE_HISTORIQUE) % TAILLE_HISTORIQUE;
+        for (int i = 0; i < nbPoints; i++) {
+            res[i] = historique[(debut + i) % TAILLE_HISTORIQUE];
+        }
+        return res;
+    }
+
+    public synchronized InfoTitre info() {
+        return new InfoTitre(code, libelle, type(), cours, coursOuverture, details());
+    }
+
+    private double impactRelatif(long quantite) {
+        return Math.min(IMPACT_MAX, COEF_IMPACT * quantite / liquidite);
+    }
+
+    /** Prix moyen auquel s'exécuterait un ordre, compte tenu de son propre impact. */
+    public synchronized double prixExecutionPrevu(Sens sens, long quantite) {
+        return cours * (1 + sens.signe() * impactRelatif(quantite) / 2);
+    }
+
+    /**
+     * Exécute un ordre de manière atomique.
+     *
+     * @param budgetMax montant brut maximal accepté (achat) ; ignoré pour une vente
+     * @return {prix d'exécution, cours avant, cours après}
+     */
+    synchronized double[] executer(Sens sens, long quantite, double budgetMax) throws ExecutionRefusee {
+        if (quantite <= 0) {
+            throw new ExecutionRefusee("La quantité doit être positive.");
+        }
+        double prix = prixExecutionPrevu(sens, quantite);
+        if (sens == Sens.ACHAT && prix * quantite > budgetMax) {
+            throw new ExecutionRefusee(String.format(
+                    "Fonds insuffisants : %.2f € nécessaires (prix moyen estimé %.4f €).", prix * quantite, prix));
+        }
+        double avant = cours;
+        appliquerImpact(sens.signe() * impactRelatif(quantite));
+        enregistrer();
+        return new double[]{prix, avant, cours};
+    }
+
+    /** Levée quand le marché refuse un ordre ; convertie en BourseException par l'appelant. */
+    static class ExecutionRefusee extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        ExecutionRefusee(String message) {
+            super(message);
+        }
+    }
+}

@@ -1,0 +1,433 @@
+package bourse.web;
+
+import bourse.commun.BourseException;
+import bourse.commun.EtatCompte;
+import bourse.commun.EtatPortefeuille;
+import bourse.commun.ExecutionOrdre;
+import bourse.commun.InfoTitre;
+import bourse.commun.ObservateurCompte;
+import bourse.commun.ObservateurCours;
+import bourse.commun.Operation;
+import bourse.commun.PositionInfo;
+import bourse.serveur.Banque;
+import bourse.serveur.Marche;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.rmi.RemoteException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Interface web du serveur, pour tous les appareils du réseau (téléphones, tablettes,
+ * ordinateurs sans Java). Sert les fichiers statiques de {@code bourse/web/}, une API
+ * JSON qui s'appuie sur les mêmes banques et le même marché que les clients RMI, et
+ * un flux en direct (Server-Sent Events) alimenté par les mêmes rappels.
+ *
+ * <p>Seul le JDK est utilisé ({@code com.sun.net.httpserver}).
+ */
+public final class ServeurWeb {
+
+    private static final Map<String, String> TYPES = Map.of(
+            "html", "text/html; charset=utf-8",
+            "css", "text/css; charset=utf-8",
+            "js", "text/javascript; charset=utf-8",
+            "svg", "image/svg+xml",
+            "png", "image/png",
+            "webmanifest", "application/manifest+json",
+            "json", "application/json; charset=utf-8");
+
+    private final HttpServer http;
+    private final Marche marche;
+    private final Map<String, Banque> banques = new LinkedHashMap<>();
+    /** Adresses des appareils déjà vus : chaque nouvel appareil est signalé une fois dans le journal. */
+    private final java.util.Set<String> appareils = ConcurrentHashMap.newKeySet();
+    /** Jeton de session (celui de la banque) → banque qui l'a délivré. */
+    private final Map<String, Banque> sessions = new ConcurrentHashMap<>();
+
+    private ServeurWeb(int port, Marche marche, List<Banque> banques) throws IOException {
+        this.marche = marche;
+        for (Banque b : banques) {
+            this.banques.put(b.getNom(), b);
+        }
+        http = HttpServer.create(new InetSocketAddress(port), 0);
+        http.createContext("/api/", this::api);
+        http.createContext("/", this::fichier);
+        http.setExecutor(Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "web");
+            t.setDaemon(true);
+            return t;
+        }));
+    }
+
+    /** Démarre l'interface web sur toutes les interfaces, au port donné. */
+    public static ServeurWeb demarrer(int port, Marche marche, List<Banque> banques) throws IOException {
+        ServeurWeb s = new ServeurWeb(port, marche, banques);
+        s.http.start();
+        return s;
+    }
+
+    public int port() {
+        return http.getAddress().getPort();
+    }
+
+    public void arreter() {
+        http.stop(0);
+    }
+
+    // ------------------------------------------------------------------ fichiers statiques
+
+    private void fichier(HttpExchange ex) throws IOException {
+        signalerAppareil(ex);
+        try {
+            String chemin = ex.getRequestURI().getPath();
+            if (chemin.equals("/")) {
+                chemin = "/index.html";
+            }
+            if (chemin.contains("..") || !ex.getRequestMethod().equals("GET")) {
+                envoyer(ex, 404, "text/plain; charset=utf-8", "Introuvable".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            try (InputStream in = ServeurWeb.class.getResourceAsStream("/bourse/web" + chemin)) {
+                if (in == null) {
+                    envoyer(ex, 404, "text/plain; charset=utf-8", "Introuvable".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
+                String extension = chemin.substring(chemin.lastIndexOf('.') + 1);
+                ex.getResponseHeaders().set("Cache-Control", "no-cache");
+                envoyer(ex, 200, TYPES.getOrDefault(extension, "application/octet-stream"), in.readAllBytes());
+            }
+        } finally {
+            ex.close();
+        }
+    }
+
+    // ------------------------------------------------------------------ API
+
+    /** Erreur HTTP à renvoyer au navigateur, avec un message lisible. */
+    private static final class ErreurHttp extends Exception {
+        private static final long serialVersionUID = 1L;
+        final int statut;
+
+        ErreurHttp(int statut, String message) {
+            super(message);
+            this.statut = statut;
+        }
+    }
+
+    /** Journalise la première visite de chaque appareil (utile pour vérifier l'accès réseau). */
+    private void signalerAppareil(HttpExchange ex) {
+        String ip = ex.getRemoteAddress().getAddress().getHostAddress();
+        if (appareils.add(ip)) {
+            System.out.printf("[Web] Nouvel appareil connecté : %s (%s)%n", ip,
+                    decrireNavigateur(ex.getRequestHeaders().getFirst("User-Agent")));
+        }
+    }
+
+    static String decrireNavigateur(String ua) {
+        if (ua == null) {
+            return "navigateur inconnu";
+        }
+        String systeme = ua.contains("Android") ? "Android" : ua.contains("iPhone") ? "iPhone"
+                : ua.contains("iPad") ? "iPad" : ua.contains("Windows") ? "Windows"
+                : ua.contains("Mac OS") ? "Mac" : ua.contains("Linux") ? "Linux" : "autre système";
+        String navigateur = ua.contains("Edg/") ? "Edge" : ua.contains("Firefox/") ? "Firefox"
+                : ua.contains("Chrome/") ? "Chrome" : ua.contains("Safari/") ? "Safari" : "navigateur";
+        return systeme + ", " + navigateur;
+    }
+
+    private void api(HttpExchange ex) throws IOException {
+        String route = ex.getRequestMethod() + " " + ex.getRequestURI().getPath().substring("/api".length());
+        if (route.equals("GET /flux")) {
+            flux(ex);
+            return;
+        }
+        try {
+            Object reponse;
+            try {
+                reponse = traiter(route, ex);
+            } catch (ErreurHttp e) {
+                json(ex, e.statut, Json.objet("erreur", e.getMessage()));
+                return;
+            } catch (BourseException e) {
+                json(ex, 400, Json.objet("erreur", e.getMessage()));
+                return;
+            } catch (RuntimeException | RemoteException e) {
+                System.err.println("[Web] Erreur sur " + route + " : " + e);
+                json(ex, 500, Json.objet("erreur", "Erreur interne du serveur."));
+                return;
+            }
+            json(ex, 200, reponse);
+        } finally {
+            ex.close();
+        }
+    }
+
+    private Object traiter(String route, HttpExchange ex) throws ErreurHttp, BourseException, IOException {
+        Map<String, String> p = route.startsWith("POST") ? formulaire(ex) : requete(ex);
+        switch (route) {
+            case "GET /info": {
+                List<Object> liste = new ArrayList<>();
+                for (Banque b : banques.values()) {
+                    liste.add(Json.objet("nom", b.getNom(), "conditions", b.conditions(),
+                            "taux", b.getTauxCourtage(), "minimum", b.getFraisMinimum()));
+                }
+                return Json.objet("nom", "Cotalis", "banques", liste, "depotBienvenue", Banque.DEPOT_BIENVENUE);
+            }
+            case "GET /titres":
+                return titres(marche.listerTitres());
+            case "GET /historiques":
+                return marche.historiques();
+            case "POST /connexion": {
+                Banque b = banque(p.get("banque"));
+                return session(b, b.connecter(p.get("identifiant"), p.get("motDePasse")));
+            }
+            case "POST /inscription": {
+                Banque b = banque(p.get("banque"));
+                return session(b, b.inscrire(p.get("identifiant"), p.get("nom"), p.get("motDePasse")));
+            }
+            default:
+                break;
+        }
+        // Routes réservées aux clients connectés.
+        String jeton = jeton(ex, p);
+        Banque b = jeton == null ? null : sessions.get(jeton);
+        if (b == null) {
+            throw new ErreurHttp(401, "Session expirée : reconnectez-vous.");
+        }
+        switch (route) {
+            case "POST /deconnexion":
+                sessions.remove(jeton);
+                b.deconnecter(jeton);
+                return Json.objet("ok", true);
+            case "GET /compte":
+                return compte(b.consulterCompte(jeton));
+            case "GET /historique": {
+                List<Operation> ops = new ArrayList<>(b.historique(jeton));
+                Collections.reverse(ops);
+                List<Object> res = new ArrayList<>();
+                for (Operation o : ops) {
+                    res.add(Json.objet("date", o.date().toString(), "libelle", o.libelle(), "montant", o.montant()));
+                }
+                return res;
+            }
+            case "POST /ordre": {
+                long quantite = entier(p.get("quantite"));
+                String pf = p.getOrDefault("portefeuille", "");
+                ExecutionOrdre e = "VENTE".equalsIgnoreCase(p.get("sens"))
+                        ? b.vendre(jeton, pf, p.get("code"), quantite)
+                        : b.acheter(jeton, pf, p.get("code"), quantite);
+                return Json.objet("code", e.code(), "sens", e.sens().name(), "quantite", e.quantite(),
+                        "prix", e.prixUnitaire(), "frais", e.frais(), "montantNet", e.montantNet(),
+                        "coursAvant", e.coursAvant(), "coursApres", e.coursApres(), "impact", e.impactPourcent());
+            }
+            case "POST /depot":
+                b.deposer(jeton, montant(p.get("montant")));
+                return compte(b.consulterCompte(jeton));
+            case "POST /retrait":
+                b.retirer(jeton, montant(p.get("montant")));
+                return compte(b.consulterCompte(jeton));
+            case "POST /portefeuille":
+                b.creerPortefeuille(jeton, p.getOrDefault("nom", "").trim());
+                return compte(b.consulterCompte(jeton));
+            default:
+                throw new ErreurHttp(404, "Route inconnue : " + route);
+        }
+    }
+
+    private Banque banque(String nom) throws ErreurHttp {
+        Banque b = nom == null ? null : banques.get(nom);
+        if (b == null) {
+            throw new ErreurHttp(400, "Choisissez une banque.");
+        }
+        return b;
+    }
+
+    private Object session(Banque b, String jeton) throws BourseException {
+        sessions.put(jeton, b);
+        EtatCompte etat = b.consulterCompte(jeton);
+        return Json.objet("jeton", jeton, "banque", b.getNom(), "titulaire", etat.titulaire());
+    }
+
+    private static String jeton(HttpExchange ex, Map<String, String> p) {
+        String auth = ex.getRequestHeaders().getFirst("Authorization");
+        if (auth != null && auth.startsWith("Bearer ")) {
+            return auth.substring(7).trim();
+        }
+        return p.get("jeton");
+    }
+
+    private static long entier(String s) throws ErreurHttp {
+        try {
+            return Long.parseLong(s == null ? "" : s.trim());
+        } catch (NumberFormatException e) {
+            throw new ErreurHttp(400, "Quantité invalide.");
+        }
+    }
+
+    private static double montant(String s) throws ErreurHttp {
+        try {
+            return Double.parseDouble(s == null ? "" : s.trim().replace(',', '.').replace(" ", ""));
+        } catch (NumberFormatException e) {
+            throw new ErreurHttp(400, "Montant invalide.");
+        }
+    }
+
+    // ------------------------------------------------------------------ flux en direct (SSE)
+
+    /**
+     * Flux d'événements : « cours » à chaque pas de cotation, et « compte » à chaque
+     * revalorisation si un jeton valide est fourni. Les observateurs sont les mêmes
+     * que ceux des clients RMI, appelés localement. Quand le navigateur se déconnecte,
+     * ils lèvent une exception et le marché ou la banque les retire.
+     */
+    private void flux(HttpExchange ex) throws IOException {
+        String jeton = requete(ex).get("jeton");
+        Banque banque = jeton == null ? null : sessions.get(jeton);
+        BlockingQueue<String> file = new LinkedBlockingQueue<>(64);
+        AtomicBoolean ferme = new AtomicBoolean();
+        ObservateurCours cours = titres -> {
+            if (ferme.get()) {
+                throw new RemoteException("flux fermé");
+            }
+            pousser(file, evenement("cours", titres(titres)));
+        };
+        ObservateurCompte compte = etat -> {
+            if (ferme.get()) {
+                throw new RemoteException("flux fermé");
+            }
+            pousser(file, evenement("compte", compte(etat)));
+        };
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-cache");
+        ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+        ex.sendResponseHeaders(200, 0);
+        try (OutputStream out = ex.getResponseBody()) {
+            marche.abonner(cours);
+            StringBuilder initial = new StringBuilder("retry: 3000\n\n");
+            initial.append(evenement("cours", titres(marche.listerTitres())));
+            if (banque != null) {
+                banque.abonner(jeton, compte);
+                initial.append(evenement("compte", compte(banque.consulterCompte(jeton))));
+            }
+            out.write(initial.toString().getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            while (true) {
+                String m = file.poll(20, TimeUnit.SECONDS);
+                out.write((m == null ? ": ping\n\n" : m).getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+        } catch (IOException | BourseException e) {
+            // navigateur parti ou session expirée : fin du flux
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            ferme.set(true);
+            marche.desabonner(cours);
+            if (banque != null) {
+                banque.desabonner(jeton, compte);
+            }
+            ex.close();
+        }
+    }
+
+    private static void pousser(BlockingQueue<String> file, String evenement) {
+        if (!file.offer(evenement)) {
+            file.clear(); // navigateur trop lent : on repart du dernier état
+            file.offer(evenement);
+        }
+    }
+
+    private static String evenement(String type, Object donnees) {
+        return "event: " + type + "\ndata: " + Json.ecrire(donnees) + "\n\n";
+    }
+
+    // ------------------------------------------------------------------ conversions JSON
+
+    private static List<Object> titres(List<InfoTitre> titres) {
+        List<Object> res = new ArrayList<>();
+        for (InfoTitre t : titres) {
+            res.add(Json.objet("code", t.code(), "libelle", t.libelle(), "type", t.type().libelle(),
+                    "cours", t.cours(), "ouverture", t.coursOuverture(), "variation", t.variation(),
+                    "details", t.details()));
+        }
+        return res;
+    }
+
+    private static Object compte(EtatCompte e) {
+        List<Object> pfs = new ArrayList<>();
+        double plusValue = 0;
+        for (EtatPortefeuille pf : e.portefeuilles()) {
+            List<Object> lignes = new ArrayList<>();
+            for (PositionInfo l : pf.positions()) {
+                lignes.add(Json.objet("code", l.code(), "libelle", l.libelle(), "type", l.type().libelle(),
+                        "quantite", l.quantite(), "prixRevient", l.prixRevient(), "cours", l.coursActuel(),
+                        "valeur", l.valeur(), "plusValue", l.plusValue(), "plusValuePourcent", l.plusValuePourcent()));
+            }
+            plusValue += pf.plusValue();
+            pfs.add(Json.objet("nom", pf.nom(), "valeur", pf.valeur(), "positions", lignes));
+        }
+        return Json.objet("titulaire", e.titulaire(), "etablissement", e.etablissement(),
+                "liquidites", e.liquidites(), "valeurTitres", e.valeurTitres(), "valeurTotale", e.valeurTotale(),
+                "plusValue", plusValue, "portefeuilles", pfs);
+    }
+
+    // ------------------------------------------------------------------ HTTP
+
+    private static Map<String, String> requete(HttpExchange ex) {
+        return decoder(ex.getRequestURI().getRawQuery());
+    }
+
+    private static Map<String, String> formulaire(HttpExchange ex) throws IOException {
+        byte[] corps = ex.getRequestBody().readNBytes(16_384);
+        Map<String, String> p = decoder(ex.getRequestURI().getRawQuery());
+        p.putAll(decoder(new String(corps, StandardCharsets.UTF_8)));
+        return p;
+    }
+
+    private static Map<String, String> decoder(String brut) {
+        Map<String, String> p = new HashMap<>();
+        if (brut == null || brut.isEmpty()) {
+            return p;
+        }
+        for (String paire : brut.split("&")) {
+            int i = paire.indexOf('=');
+            String cle = i < 0 ? paire : paire.substring(0, i);
+            String val = i < 0 ? "" : paire.substring(i + 1);
+            p.put(URLDecoder.decode(cle, StandardCharsets.UTF_8), URLDecoder.decode(val, StandardCharsets.UTF_8));
+        }
+        return p;
+    }
+
+    private static void json(HttpExchange ex, int statut, Object valeur) throws IOException {
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        envoyer(ex, statut, "application/json; charset=utf-8", Json.ecrire(valeur).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void envoyer(HttpExchange ex, int statut, String type, byte[] corps) throws IOException {
+        ex.getResponseHeaders().set("Content-Type", type);
+        ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        ex.sendResponseHeaders(statut, corps.length == 0 ? -1 : corps.length);
+        if (corps.length > 0) {
+            try (OutputStream out = ex.getResponseBody()) {
+                out.write(corps);
+            }
+        }
+    }
+}

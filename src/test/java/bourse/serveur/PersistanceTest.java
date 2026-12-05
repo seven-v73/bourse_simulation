@@ -1,0 +1,163 @@
+package bourse.serveur;
+
+import bourse.commun.BourseException;
+import bourse.commun.EtatCompte;
+import bourse.commun.EtatPortefeuille;
+import bourse.commun.PositionInfo;
+import bourse.commun.Sens;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.rmi.server.UnicastRemoteObject;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@DisplayName("Persistance H2 : tout est retrouvé après un redémarrage")
+class PersistanceTest {
+
+    @TempDir
+    Path dossier;
+
+    /** Un serveur complet (marché, banque, base), comme au démarrage réel. */
+    private final class Serveur implements AutoCloseable {
+        final Persistance base;
+        final Marche marche;
+        final Banque banque;
+        final int titres;
+        final int clients;
+        final int porteurs;
+
+        Serveur() throws Exception {
+            base = Persistance.fichier(dossier);
+            marche = new Marche(60_000, 60);
+            marche.ajouterTitre(new Action("NEXA", "Nexa", 100, 0.01, 1_000_000));
+            marche.ajouterTitre(new Obligation("ET10", "État 10 ans", 1000, 0.04, 10, 0.04, 100_000));
+            banque = new Banque("BanqueTest", marche, 0.002, 1.5);
+            titres = base.restaurerMarche(marche);
+            clients = base.restaurerBanque(banque);
+            porteurs = base.restaurerGrosPorteurs(marche);
+            marche.utiliser(base);
+            banque.utiliser(base);
+        }
+
+        @Override
+        public void close() throws Exception {
+            base.close();
+            marche.arreter();
+            UnicastRemoteObject.unexportObject(banque, true);
+            UnicastRemoteObject.unexportObject(marche, true);
+        }
+    }
+
+    @Test
+    @DisplayName("Comptes, portefeuilles, positions, historique, cours et gros porteurs survivent au redémarrage")
+    void redemarrage() throws Exception {
+        EtatCompte avant;
+        int operations;
+        double coursNexa;
+        double[] historique;
+        try (Serveur s = new Serveur()) {
+            assertTrue(s.base.estVide());
+            Client c = s.banque.ouvrirCompte("alice", "Alice", "secret", 10_000);
+            synchronized (c) {
+                c.creerPortefeuille("PEA");
+                c.enregistrer();
+            }
+            s.banque.ordre(c, null, "NEXA", Sens.ACHAT, 10);
+            s.banque.ordre(c, "PEA", "ET10", Sens.ACHAT, 2);
+            s.banque.deposer(s.banque.connecter("alice", "secret"), 250);
+            String jg = s.marche.connecterGrosPorteur("Fonds", 1_000_000);
+            s.marche.ordreGrosPorteur(jg, "NEXA", Sens.ACHAT, 5_000);
+            s.marche.pasDeCotation();
+            s.marche.pasDeCotation();
+
+            synchronized (c) {
+                avant = c.etat(s.marche, "BanqueTest");
+                operations = c.historique().size();
+            }
+            coursNexa = s.marche.titre("NEXA").getCours();
+            historique = s.marche.titre("NEXA").historique();
+        }
+
+        try (Serveur s = new Serveur()) {
+            assertFalse(s.base.estVide());
+            assertEquals(2, s.titres);
+            assertEquals(1, s.clients);
+            assertEquals(1, s.porteurs);
+            assertEquals(coursNexa, s.marche.titre("NEXA").getCours(), 1e-9);
+            // Seuls les pas de cotation sont historisés (pas les cours intermédiaires des ordres).
+            double[] relu = s.marche.titre("NEXA").historique();
+            assertEquals(2, relu.length);
+            assertEquals(historique[historique.length - 1], relu[1], 1e-9);
+
+            String jeton = s.banque.connecter("alice", "secret");
+            EtatCompte apres = s.banque.consulterCompte(jeton);
+            assertEquals(avant.liquidites(), apres.liquidites(), 1e-6);
+            assertEquals(List.of("Principal", "PEA"), apres.portefeuilles().stream().map(EtatPortefeuille::nom).toList());
+            for (int i = 0; i < 2; i++) {
+                List<PositionInfo> a = avant.portefeuilles().get(i).positions();
+                List<PositionInfo> b = apres.portefeuilles().get(i).positions();
+                assertEquals(a.size(), b.size());
+                for (int j = 0; j < a.size(); j++) {
+                    assertEquals(a.get(j).code(), b.get(j).code());
+                    assertEquals(a.get(j).quantite(), b.get(j).quantite());
+                    assertEquals(a.get(j).prixRevient(), b.get(j).prixRevient(), 1e-9);
+                }
+            }
+            assertEquals(operations, s.banque.historique(jeton).size());
+            assertThrows(BourseException.class, () -> s.banque.connecter("alice", "mauvais"));
+
+            // Le gros porteur retrouve son compte (le capital indiqué est ignoré).
+            String jg = s.marche.connecterGrosPorteur("Fonds", 0);
+            long nexa = s.marche.compteGrosPorteur(jg).portefeuilles().get(0).positions().stream()
+                    .filter(p -> p.code().equals("NEXA")).mapToLong(PositionInfo::quantite).sum();
+            assertEquals(5_000, nexa);
+        }
+    }
+
+    @Test
+    @DisplayName("Un compte ouvert en ligne est enregistré, et l'identifiant ne peut pas être repris")
+    void inscription() throws Exception {
+        try (Serveur s = new Serveur()) {
+            String jeton = s.banque.inscrire("Dave", "Dave Test", "motdepasse");
+            assertEquals(Banque.DEPOT_BIENVENUE, s.banque.consulterCompte(jeton).liquidites(), 1e-9);
+            assertThrows(BourseException.class, () -> s.banque.inscrire("dave", "Autre", "abcd"));
+            assertThrows(BourseException.class, () -> s.banque.inscrire("x", "Trop court", "abcd"));
+        }
+        try (Serveur s = new Serveur()) {
+            assertEquals(1, s.clients);
+            assertEquals(Banque.DEPOT_BIENVENUE, s.banque.consulterCompte(s.banque.connecter("dave", "motdepasse")).liquidites(), 1e-9);
+        }
+    }
+
+    @Test
+    @DisplayName("Chaque ordre exécuté est journalisé dans la table ordre")
+    void journalDesOrdres() throws Exception {
+        try (Serveur s = new Serveur()) {
+            Client c = s.banque.ouvrirCompte("bob", "Bob", "secret", 100_000);
+            s.banque.ordre(c, null, "NEXA", Sens.ACHAT, 30);
+            s.banque.ordre(c, null, "NEXA", Sens.VENTE, 10);
+            assertThrows(BourseException.class, () -> s.banque.ordre(c, null, "NEXA", Sens.VENTE, 1_000));
+        }
+        try (Connection cx = DriverManager.getConnection("jdbc:h2:" + dossier.toAbsolutePath().resolve("cotalis"), "sa", "");
+             Statement st = cx.createStatement();
+             ResultSet rs = st.executeQuery("SELECT sens, quantite FROM ordre ORDER BY id")) {
+            assertTrue(rs.next());
+            assertArrayEquals(new Object[]{"ACHAT", 30L}, new Object[]{rs.getString(1), rs.getLong(2)});
+            assertTrue(rs.next());
+            assertArrayEquals(new Object[]{"VENTE", 10L}, new Object[]{rs.getString(1), rs.getLong(2)});
+            assertFalse(rs.next(), "un ordre refusé ne doit pas être journalisé");
+        }
+    }
+}

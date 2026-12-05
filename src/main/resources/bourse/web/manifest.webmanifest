@@ -1,0 +1,15 @@
+{
+  "name": "Cotalis — Simulation boursière",
+  "short_name": "Cotalis",
+  "description": "Portefeuilles, ordres et cours en temps réel.",
+  "lang": "fr",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0A0F1A",
+  "theme_color": "#0B1B34",
+  "icons": [
+    { "src": "icone-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icone-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
