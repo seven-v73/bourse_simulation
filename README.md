@@ -9,8 +9,9 @@
   <img alt="Web sans framework" src="https://img.shields.io/badge/Web-HTML%2FCSS%2FJS%20%2B%20SSE-2563EB">
   <img alt="HTTPS" src="https://img.shields.io/badge/HTTPS-TLS%20auto--sign%C3%A9-2563EB">
   <img alt="Base H2 2.4" src="https://img.shields.io/badge/Base-H2%202.4-0B1B34">
-  <img alt="64 tests JUnit 6" src="https://img.shields.io/badge/Tests-64%20%C2%B7%20JUnit%206-10B981?logo=junit5&logoColor=white">
-  <img alt="Maven" src="https://img.shields.io/badge/Build-Maven%20%7C%20javac-64748B?logo=apachemaven&logoColor=white">
+  <img alt="68 tests JUnit 6" src="https://img.shields.io/badge/Tests-68%20%C2%B7%20JUnit%206-10B981?logo=junit5&logoColor=white">
+  <img alt="Windows, Linux, macOS" src="https://img.shields.io/badge/Plateformes-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-64748B">
+  <img alt="Application autonome" src="https://img.shields.io/badge/Paquet-jpackage%20(Java%20inclus)-64748B?logo=openjdk&logoColor=white">
 </p>
 
 **Cotalis** simule un marché d'actions et d'obligations partagé entre plusieurs
@@ -36,6 +37,7 @@ machines.
 - [Captures d'écran](#captures-décran)
 - [Démarrage rapide](#démarrage-rapide)
   - [Autres modes](#autres-modes)
+  - [Application autonome](#application-autonome)
 - [Accès depuis tous les appareils](#accès-depuis-tous-les-appareils)
 - [Stack technique](#stack-technique)
   - [Par couche](#par-couche)
@@ -105,14 +107,31 @@ Quelques détails de l'interface :
 
 ## Démarrage rapide
 
-**Prérequis :** un JDK 17 ou plus récent. Les bibliothèques (FlatLaf, Inter, JSVG,
-H2, QR code) sont dans `lib/`, et le script les télécharge avec Maven si elles manquent.
+Cotalis fonctionne de la même façon sous **Windows** et sous **Linux** (et macOS).
+Deux possibilités :
 
-```bash
-./lancer.sh
-```
+**1. Application autonome, sans rien installer.** Récupérez l'archive de votre système
+(`Cotalis-2.0-windows-x64.zip` ou `Cotalis-2.0-linux-x64.tar.gz`, voir
+[Application autonome](#application-autonome)), décompressez-la, puis lancez :
 
-Ce script unique compile le projet si besoin (dans `bourse.jar`) puis ouvre l'application.
+| Windows | Linux |
+|---|---|
+| `Cotalis\Cotalis.exe` (double-clic) | `Cotalis/Cotalis.sh` ou `Cotalis/bin/Cotalis` |
+
+Java est inclus dans l'archive.
+
+**2. Depuis les sources**, avec un JDK 17 ou plus récent
+([Eclipse Temurin](https://adoptium.net) par exemple ; sous Windows, cochez *Set
+JAVA_HOME* et *Add to PATH* pendant l'installation) :
+
+| Windows | Linux / macOS |
+|---|---|
+| double-clic sur `lancer.bat`, ou `lancer.bat` dans un terminal | `./lancer.sh` |
+
+Le script compile le projet si besoin (dans `bourse.jar`) puis ouvre l'application. Ni
+Maven ni Internet ne sont nécessaires : les bibliothèques sont fournies dans `lib/`, et
+celles qui manqueraient sont téléchargées depuis Maven Central puis vérifiées par leur
+empreinte SHA-256.
 
 - Si un serveur Cotalis tourne déjà sur une autre machine du réseau, l'application le rejoint.
 - Sinon, elle en démarre un sur cette machine, avec sa base de données et son interface web.
@@ -135,11 +154,50 @@ capital compris entre 100 000 € et 100 M€ ; ensuite, le nom seul ne suffit p
 
 ### Autres modes
 
+Les commandes sont les mêmes avec `lancer.bat` sous Windows :
+
 ```bash
 ./lancer.sh serveur                          # serveur seul, sans interface (adresse détectée)
 ./lancer.sh --distant 192.168.1.10 1099      # poste relié à un serveur précis
 ./lancer.sh reinitialiser                    # efface la base : données de démo recréées
+./lancer.sh paquet                           # application autonome, Java inclus (dist/)
 ```
+
+### Application autonome
+
+```bash
+./lancer.sh paquet          # Linux / macOS
+lancer.bat paquet           # Windows
+```
+
+Cette commande crée, pour le système sur lequel on la lance, une application qui
+embarque son propre Java (réduit aux modules utiles, environ 90 Mo) :
+
+| | Windows | Linux |
+|---|---|---|
+| Dossier | `dist\Cotalis\` | `dist/Cotalis/` |
+| Interface graphique | `Cotalis.exe` | `bin/Cotalis`, ou `Cotalis.sh` (fenêtres en mosaïque) |
+| Serveur seul, avec console | `Cotalis-serveur.exe` | `bin/Cotalis-serveur` |
+| Archive à partager | `dist\Cotalis-2.0-windows-x64.zip` | `dist/Cotalis-2.0-linux-x64.tar.gz` (≈ 35 Mo) |
+
+Il suffit de copier l'archive sur une autre machine du même système et de la
+décompresser : pas d'installation, pas de droits administrateur. `jpackage` ne fait pas
+de compilation croisée : construisez l'archive Windows sous Windows, et l'archive Linux
+sous Linux. Préférez un JDK récent pour cette étape : avec le JDK 17, le lanceur Linux
+généré par `jpackage` affiche au démarrage un message sans conséquence (« pure virtual
+method called »), absent avec les versions suivantes.
+
+**Où sont les données ?**
+
+| Lancement | Dossier des données (base et certificat HTTPS) |
+|---|---|
+| `lancer.sh`, `lancer.bat` ou `java -jar bourse.jar` | `donnees/` à côté de `bourse.jar`, quel que soit le dossier courant |
+| Application autonome, Windows | `%LOCALAPPDATA%\Cotalis` |
+| Application autonome, Linux | `~/.local/share/cotalis` (ou `$XDG_DATA_HOME/cotalis`) |
+| N'importe lequel, avec `-Dcotalis.donnees=…` | le dossier indiqué |
+
+L'application autonome écrit dans le dossier de l'utilisateur, car son dossier
+d'installation peut être en lecture seule (par exemple sous `C:\Program Files`).
 
 Réglages possibles avec `-D` (par exemple `java -Dcotalis.web.https=obligatoire -jar bourse.jar`) :
 
@@ -149,7 +207,7 @@ Réglages possibles avec `-D` (par exemple `java -Dcotalis.web.https=obligatoire
 | `cotalis.web.portHttps` | `8443` | Port de l'interface web en HTTPS |
 | `cotalis.session.inactiviteMinutes` | `30` | Inactivité au-delà de laquelle une session client expire |
 | `cotalis.evolution.intervalleMs` | `10000` | Intervalle entre deux points de la courbe d'évolution |
-| `cotalis.donnees` | `donnees` | Dossier de la base et du certificat |
+| `cotalis.donnees` | voir [Où sont les données ?](#application-autonome) | Dossier de la base et du certificat |
 
 Une fois le jar compilé, `java -jar bourse.jar` fonctionne aussi sans le script.
 Des versions en console restent disponibles : `bourse.client.ClientBanque`,
@@ -158,7 +216,11 @@ passe au clavier, sans écho, ou dans la variable d'environnement `COTALIS_MOT_D
 
 > **Hyprland, Sway, i3…** Avec ces gestionnaires de fenêtres, les fenêtres Java
 > s'affichent vides si la variable `_JAVA_AWT_WM_NONREPARENTING=1` n'est pas définie.
-> `lancer.sh` la définit automatiquement.
+> `lancer.sh` et le `Cotalis.sh` de l'application autonome la définissent automatiquement.
+>
+> **Accents dans la console Windows.** `lancer.bat` passe la console en UTF-8
+> (`chcp 65001`) et règle Java en conséquence : les messages du serveur s'affichent
+> correctement.
 
 ## Accès depuis tous les appareils
 
@@ -208,9 +270,22 @@ Le QR code reste en HTTP (sans avertissement) tant que HTTPS n'est pas `obligato
 | `8443/tcp` | Interface web en HTTPS |
 | `4446/udp` | Découverte automatique |
 
+**Linux :**
+
 ```bash
 sudo ufw allow 1099:1100/tcp && sudo ufw allow 8080/tcp && sudo ufw allow 8443/tcp && sudo ufw allow 4446/udp      # ufw
 sudo firewall-cmd --add-port={1099-1100/tcp,8080/tcp,8443/tcp,4446/udp} --permanent && sudo firewall-cmd --reload   # firewalld
+```
+
+**Windows :** au premier démarrage du serveur, le pare-feu Windows Defender demande
+d'autoriser Java (ou `Cotalis.exe`) : cochez **Réseaux privés** puis *Autoriser*. Le
+réseau Wi-Fi doit lui-même être déclaré *privé* (Paramètres → Réseau et Internet →
+propriétés du réseau), sinon les autres appareils restent bloqués. Pour créer les règles
+à l'avance, dans un PowerShell administrateur :
+
+```powershell
+New-NetFirewallRule -DisplayName "Cotalis TCP" -Direction Inbound -Protocol TCP -LocalPort 1099,1100,8080,8443 -Profile Private -Action Allow
+New-NetFirewallRule -DisplayName "Cotalis UDP" -Direction Inbound -Protocol UDP -LocalPort 4446 -Profile Private -Action Allow
 ```
 
 ## Stack technique
@@ -244,10 +319,12 @@ H2, QR Code generator) s'y ajoutent, tous embarqués dans `lib/` : il n'y a ni s
 | **Base de données** | H2 (embarquée, JDBC) | 2.4.240 | Fichier `donnees/cotalis.mv.db`, mode `AUTO_SERVER` pour l'interroger à chaud |
 | **Cryptographie** | JCA / JSSE (`javax.crypto`, `javax.net.ssl`) | JDK | PBKDF2-HMAC-SHA256, `SecureRandom` pour les jetons, TLS pour HTTPS |
 | | `keytool` | JDK | Création du certificat auto-signé (clé EC P-256) au premier démarrage |
-| **Tests** | JUnit Jupiter | 6.1.3 | 64 tests unitaires et d'intégration |
+| **Tests** | JUnit Jupiter | 6.1.3 | 68 tests unitaires et d'intégration |
 | | `java.net.http.HttpClient` | JDK | Appels réels à l'API web, en HTTP et en HTTPS |
-| **Construction** | `lancer.sh` (`javac` + `jar`) | — | Compile et lance, sans Maven |
-| | Maven + Surefire | 3.6.1 (Surefire) | Dépendances et tests (`mvn test`) |
+| **Construction** | `outils/Construire.java` | — | Programme Java unique, lancé sans compilation préalable : bibliothèques (vérifiées par SHA-256), `javac`, `jar` et `jpackage` via l'API `ToolProvider`, sous tous les systèmes |
+| | `lancer.sh` · `lancer.bat` | — | Lanceurs de quelques lignes pour Linux/macOS et Windows, mêmes commandes |
+| | `jpackage` + `jlink` | JDK | Application autonome avec un Java réduit (≈ 90 Mo, archive ≈ 35 Mo) |
+| | Maven + Surefire | 3.6.1 (Surefire) | Tests (`mvn test`) ; inutile pour lancer ou construire |
 
 Modules du JDK utilisés : `java.base`, `java.desktop`, `java.rmi`, `java.sql`,
 `jdk.httpserver`, et `java.net.http` pour les tests.
@@ -264,8 +341,9 @@ Modules du JDK utilisés : `java.base`, `java.desktop`, `java.rmi`, `java.sql`,
 | [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) | `lib/qrcodegen.jar` | 37 Ko | MIT |
 | [JUnit](https://junit.org/) (tests seulement) | via Maven | — | EPL 2.0 |
 
-Les versions sont fixées dans `pom.xml`. Si un jar manque dans `lib/`, `lancer.sh` le
-télécharge avec `mvn dependency:copy-dependencies`, puis il n'y a plus besoin de réseau.
+Les versions sont fixées dans `pom.xml` et dans `outils/Construire.java`, avec
+l'empreinte SHA-256 de chaque jar. Si un jar manque ou a été modifié dans `lib/`, il est
+retéléchargé depuis Maven Central et refusé si son empreinte ne correspond pas.
 L'interface web ne charge rien depuis l'extérieur : ni CDN, ni police distante, ni
 script tiers.
 
@@ -285,14 +363,18 @@ script tiers.
 
 | Pour | Il faut |
 |---|---|
-| Lancer l'application ou le serveur | Un **JDK 17 ou plus récent** (`javac`, plus `keytool` pour HTTPS) |
+| Utiliser l'application autonome | Rien : Java est inclus |
+| Lancer depuis les sources, sous Windows ou Linux | Un **JDK 17 ou plus récent** (`javac`, plus `keytool` pour HTTPS) |
+| Créer l'application autonome | Un JDK 17 ou plus récent, de préférence récent (`jpackage`) |
 | Lancer les tests | Maven 3 |
 | Utiliser l'interface web | N'importe quel navigateur récent (Chrome, Firefox, Safari, Edge, y compris mobiles) |
 | Rejoindre le serveur depuis un autre appareil | Le même réseau local, et les ports ouverts (voir [Pare-feu](#accès-depuis-tous-les-appareils)) |
 
-Testé avec OpenJDK 17 et Maven 3 sous Linux. Le code ne dépend d'aucune
-particularité du système d'exploitation : `lancer.sh` est propre aux systèmes de type
-Unix, mais `java -jar bourse.jar` fonctionne partout.
+Testé avec OpenJDK 17 et 27 sous Linux, y compris l'application autonome. Le code ne
+dépend d'aucune particularité du système : chemins construits avec `java.nio.file`,
+textes en UTF-8 explicite, interfaces réseau virtuelles de Windows (Hyper-V, WSL,
+VirtualBox…) écartées d'après leur nom affiché, `keytool.exe` trouvé sous Windows,
+droits de fichiers POSIX appliqués seulement là où ils existent.
 
 ## Architecture
 
@@ -530,7 +612,7 @@ l'objet. Cotalis traite le problème des deux côtés :
 mvn test
 ```
 
-Il y a **64 tests JUnit**. Ils couvrent :
+Il y a **68 tests JUnit**. Ils couvrent :
 
 - le modèle de prix : impact proportionnel, prix moyen, plafond, prix au centime, refus d'un ordre hors budget sans toucher au cours, prix actuariel, historique ;
 - les règles métier : frais et PRU, vente à découvert refusée, provision insuffisante, coupons ;
@@ -542,12 +624,15 @@ Il y a **64 tests JUnit**. Ils couvrent :
 - la **persistance** : redémarrage complet (comptes, portefeuilles, historique, cours, gros porteurs, ordres en attente, évolution, empreintes), opération confirmée déjà lisible en base, migration d'une base de l'ancienne version ;
 - l'**API web** : parcours client, sessions et 401, ouverture de compte, flux en direct, en-têtes de sécurité, limitation des tentatives, ordres limités, évolution, **HTTPS** (certificat créé, réutilisé, recréé si l'adresse change ; redirection) ;
 - la **navigation** de la fenêtre unique (retours, onglets, étapes inutiles sautées, historique borné) ;
+- la **portabilité** : dossier des données sous Windows, Linux et macOS (application autonome ou non), interfaces réseau virtuelles de Windows écartées ;
 - la **découverte réseau** par diffusion UDP.
 
 ## Structure du projet
 
 ```
-├── lancer.sh                 lanceur unique (compilation + exécution)
+├── lancer.sh                 lanceur Linux / macOS
+├── lancer.bat                lanceur Windows (mêmes commandes)
+├── outils/Construire.java    construction multiplateforme : bibliothèques, jar, application autonome
 ├── pom.xml                   dépendances et tests (Maven)
 ├── lib/                      FlatLaf, Inter, JSVG, H2, QR code (fournies)
 ├── src/main/java/bourse/
@@ -563,7 +648,8 @@ Il y a **64 tests JUnit**. Ils couvrent :
 ├── donnees/                  base H2 et certificat HTTPS (créés au premier lancement, ignorés par git)
 ├── src/test/java/            tests JUnit
 ├── branding/                 kit de marque (SVG + PNG)
-└── docs/                     bannière, captures, démos animées
+├── docs/                     bannière, captures, démos animées
+└── dist/                     application autonome et archives (créées par « paquet »)
 ```
 
 ## Identité visuelle

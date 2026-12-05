@@ -53,4 +53,24 @@ class ReseauTest {
             return in.readObject();
         }
     }
+
+    @Test
+    @DisplayName("Interfaces virtuelles écartées, y compris sous Windows où seul le nom affiché les distingue")
+    void interfacesVirtuelles() {
+        // Linux
+        assertTrue(Reseau.virtuelle("docker0", "docker0"));
+        assertTrue(Reseau.virtuelle("veth1a2b", "veth1a2b"));
+        assertFalse(Reseau.virtuelle("wlp2s0", "wlp2s0"));
+        // Windows : Java nomme toutes les cartes ethN / wlanN
+        assertTrue(Reseau.virtuelle("eth5", "Hyper-V Virtual Ethernet Adapter"));
+        assertTrue(Reseau.virtuelle("eth6", "vEthernet (WSL)"));
+        assertTrue(Reseau.virtuelle("eth2", "VirtualBox Host-Only Ethernet Adapter"));
+        assertTrue(Reseau.virtuelle("eth3", "VMware Virtual Ethernet Adapter for VMnet8"));
+        assertTrue(Reseau.virtuelle("wlan3", "Microsoft Wi-Fi Direct Virtual Adapter"));
+        assertTrue(Reseau.virtuelle("net4", "Bluetooth Device (Personal Area Network)"));
+        assertFalse(Reseau.virtuelle("wlan1", "Intel(R) Wi-Fi 6 AX201 160MHz"));
+        assertFalse(Reseau.virtuelle("eth1", "Realtek PCIe GbE Family Controller"));
+        assertTrue(Reseau.physique("wlan1", "Intel(R) Wi-Fi 6 AX201 160MHz"));
+        assertTrue(Reseau.physique("net7", "Qualcomm Atheros Wireless Network Adapter"));
+    }
 }

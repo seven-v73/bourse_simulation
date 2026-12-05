@@ -28,9 +28,53 @@ public class ServeurBourse {
         return adresseWeb;
     }
 
-    /** Dossier de la base H2 (modifiable avec -Dcotalis.donnees=...). */
+    /**
+     * Dossier de la base H2 et du certificat HTTPS :
+     * <ol>
+     *   <li>{@code -Dcotalis.donnees=...} s'il est indiqué ;</li>
+     *   <li>application empaquetée (jpackage) : dossier de données de l'utilisateur, car
+     *       le dossier d'installation peut être en lecture seule
+     *       ({@code %LOCALAPPDATA%\Cotalis}, {@code ~/.local/share/cotalis}...) ;</li>
+     *   <li>sinon {@code donnees/} à côté de {@code bourse.jar}, quel que soit le dossier
+     *       depuis lequel Java a été lancé (double-clic, raccourci, autre terminal).</li>
+     * </ol>
+     */
     public static Path dossierDonnees() {
-        return Path.of(System.getProperty("cotalis.donnees", "donnees"));
+        return dossierDonnees(System.getProperty("cotalis.donnees"), System.getProperty("jpackage.app-path"),
+                emplacementJar(), System.getenv(), System.getProperty("os.name", ""), System.getProperty("user.home", "."));
+    }
+
+    static Path dossierDonnees(String propriete, String applicationEmpaquetee, Path jar,
+                               java.util.Map<String, String> env, String systeme, String accueil) {
+        if (propriete != null && !propriete.isBlank()) {
+            return Path.of(propriete);
+        }
+        if (applicationEmpaquetee != null && !applicationEmpaquetee.isBlank()) {
+            String os = systeme.toLowerCase(java.util.Locale.ROOT);
+            if (os.startsWith("win")) {
+                String local = env.get("LOCALAPPDATA");
+                return (local != null && !local.isBlank() ? Path.of(local) : Path.of(accueil, "AppData", "Local")).resolve("Cotalis");
+            }
+            if (os.contains("mac")) {
+                return Path.of(accueil, "Library", "Application Support", "Cotalis");
+            }
+            String xdg = env.get("XDG_DATA_HOME");
+            return (xdg != null && !xdg.isBlank() ? Path.of(xdg) : Path.of(accueil, ".local", "share")).resolve("cotalis");
+        }
+        if (jar != null && jar.getParent() != null) {
+            return jar.getParent().resolve("donnees");
+        }
+        return Path.of("donnees");
+    }
+
+    /** Fichier bourse.jar en cours d'exécution (null : lancé depuis des classes, en développement). */
+    private static Path emplacementJar() {
+        try {
+            Path p = Path.of(ServeurBourse.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            return java.nio.file.Files.isRegularFile(p) && p.getFileName().toString().endsWith(".jar") ? p : null;
+        } catch (Exception | Error e) {
+            return null;
+        }
     }
 
     public static void main(String[] args) throws Exception {

@@ -1,0 +1,7 @@
+# Fins de ligne fixées, quel que soit le système qui récupère le dépôt.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.sh  text eol=lf
+*.java text eol=lf
+*.jar binary
+*.png binary

@@ -82,14 +82,15 @@ public final class Reseau {
         int meilleurScore = -1;
         try {
             for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!ni.isUp() || ni.isLoopback() || ni.isVirtual() || ni.isPointToPoint() || virtuelle(ni.getName())) {
+                if (!ni.isUp() || ni.isLoopback() || ni.isVirtual() || ni.isPointToPoint()
+                        || virtuelle(ni.getName(), ni.getDisplayName())) {
                     continue;
                 }
                 for (InetAddress a : Collections.list(ni.getInetAddresses())) {
                     if (!(a instanceof Inet4Address) || a.isLoopbackAddress() || a.isLinkLocalAddress()) {
                         continue;
                     }
-                    int score = (a.isSiteLocalAddress() ? 2 : 0) + (physique(ni.getName()) ? 1 : 0);
+                    int score = (a.isSiteLocalAddress() ? 2 : 0) + (physique(ni.getName(), ni.getDisplayName()) ? 1 : 0);
                     if (score > meilleurScore) {
                         meilleurScore = score;
                         meilleure = a.getHostAddress();
@@ -102,17 +103,35 @@ public final class Reseau {
         return meilleure != null ? meilleure : "localhost";
     }
 
-    private static boolean virtuelle(String nom) {
+    /**
+     * Interface virtuelle (conteneurs, machines virtuelles, VPN) à écarter. Sous Windows,
+     * Java nomme toutes les cartes {@code eth0}, {@code wlan1}... : seul le nom affiché
+     * (« Hyper-V Virtual Ethernet Adapter », « vEthernet (WSL) »...) les distingue.
+     */
+    static boolean virtuelle(String nom, String nomAffiche) {
         String n = nom.toLowerCase(Locale.ROOT);
-        return n.startsWith("docker") || n.startsWith("br-") || n.startsWith("veth") || n.startsWith("virbr")
+        if (n.startsWith("docker") || n.startsWith("br-") || n.startsWith("veth") || n.startsWith("virbr")
                 || n.startsWith("vmnet") || n.startsWith("vboxnet") || n.startsWith("tun") || n.startsWith("tap")
                 || n.startsWith("wg") || n.startsWith("zt") || n.startsWith("tailscale") || n.startsWith("lxc")
-                || n.startsWith("podman") || n.startsWith("cni");
+                || n.startsWith("podman") || n.startsWith("cni")) {
+            return true;
+        }
+        String d = nomAffiche == null ? "" : nomAffiche.toLowerCase(Locale.ROOT);
+        for (String motif : new String[]{"virtual", "vethernet", "hyper-v", "vmware", "virtualbox", "wsl",
+                "tap-windows", "tap-", "wireguard", "tailscale", "zerotier", "openvpn", "wintun", "npcap",
+                "loopback", "bluetooth", "teredo", "isatap", "pseudo"}) {
+            if (d.contains(motif)) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    private static boolean physique(String nom) {
+    static boolean physique(String nom, String nomAffiche) {
         String n = nom.toLowerCase(Locale.ROOT);
-        return n.startsWith("wl") || n.startsWith("eth") || n.startsWith("en") || n.startsWith("wi");
+        String d = nomAffiche == null ? "" : nomAffiche.toLowerCase(Locale.ROOT);
+        return n.startsWith("wl") || n.startsWith("eth") || n.startsWith("en") || n.startsWith("wi")
+                || d.contains("wi-fi") || d.contains("wireless") || d.contains("ethernet");
     }
 
     /** Vrai si l'hôte désigne cette machine (boucle locale ou l'une de ses adresses). */
