@@ -52,6 +52,8 @@ final class ModeleTable<T> extends AbstractTableModel {
     private final Map<String, long[]> flashs = new HashMap<>();
     private JTable table;
     private Timer minuteurFlash;
+    /** Teinte de fond propre à certaines lignes (null : aucune), sous la sélection et le survol. */
+    private Function<T, Color> teinteLigne;
 
     @SafeVarargs
     ModeleTable(Function<T, String> cle, Colonne<T>... colonnes) {
@@ -113,6 +115,18 @@ final class ModeleTable<T> extends AbstractTableModel {
         }
         double age = (System.currentTimeMillis() - f[0]) / (double) DUREE_FLASH_MS;
         return age >= 1 ? null : new double[]{1 - Anim.easeOutCubic(age), f[1]};
+    }
+
+    /** Met certaines lignes en évidence par une teinte de fond (renvoyer null pour les autres). */
+    void teinter(Function<T, Color> teinte) {
+        this.teinteLigne = teinte;
+    }
+
+    private Color teinte(int ligneModele) {
+        if (teinteLigne == null || ligneModele < 0 || ligneModele >= lignes.size()) {
+            return null;
+        }
+        return teinteLigne.apply(lignes.get(ligneModele));
     }
 
     T ligne(int index) {
@@ -230,6 +244,18 @@ final class ModeleTable<T> extends AbstractTableModel {
         return null;
     }
 
+    /** Couleur d'une étiquette : type de titre, état d'un compte, statut d'une requête. */
+    static Color couleurEtiquette(String etiquette) {
+        return switch (etiquette) {
+            case "Obligation", "Débiteur", "Refus", "Non enregistrée", "Suspendu" -> Theme.ambre();
+            case "Matière première" -> new Color(0x8B5CF6);
+            case "Fermable", "Erreur", "Session expirée" -> Theme.baisse();
+            case "Ouvert", "OK", "Actif" -> Theme.hausse();
+            case "Clos" -> Theme.texteDiscret();
+            default -> Theme.accent();
+        };
+    }
+
     /** Formate les nombres, colore les variations, fait clignoter les changements. */
     private final class Rendu extends DefaultTableCellRenderer {
         private final Format format;
@@ -257,6 +283,9 @@ final class ModeleTable<T> extends AbstractTableModel {
             badge = null;
             fond = fondLigne(t, ligne, selection);
             int modele = t.convertRowIndexToModel(ligne);
+            if (fond == null) {
+                fond = teinte(modele);
+            }
             double[] f = flash(modele, t.convertColumnIndexToModel(colonne));
             fondFlash = f == null ? null : Theme.alpha(f[1] > 0 ? Theme.hausse() : Theme.baisse(),
                     (int) ((Theme.sombre() ? 55 : 40) * f[0]));
@@ -265,7 +294,7 @@ final class ModeleTable<T> extends AbstractTableModel {
                 case DISCRET -> setForeground(Theme.texteDiscret());
                 case ETIQUETTE -> {
                     badge = String.valueOf(valeur);
-                    couleurBadge = "Obligation".equals(badge) ? Theme.ambre() : Theme.accent();
+                    couleurBadge = couleurEtiquette(badge);
                     setText("");
                 }
                 default -> { }

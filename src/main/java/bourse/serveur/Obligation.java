@@ -84,6 +84,19 @@ public class Obligation extends Titre {
         cours = prix(rendement);
     }
 
+    /** La référence est le rendement exigé par le marché : le rendement du titre s'en rapproche. */
+    @Override
+    protected void suivre(double reference, Random alea) {
+        rendement += VOL_TAUX * alea.nextGaussian() + RAPPEL * (reference - rendement);
+        rendement = Math.max(-0.04, rendement);
+        cours = prix(rendement);
+    }
+
+    @Override
+    protected boolean referenceAdmissible(double reference) {
+        return reference > -0.04 && reference < 0.5;
+    }
+
     @Override
     protected double etatInterne() {
         return rendement;

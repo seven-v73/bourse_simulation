@@ -33,6 +33,16 @@ public abstract class Titre {
     private int nbPoints;
     private int prochain;
 
+    /** Cours de clôture de chaque pas de cotation (sans les cours intermédiaires des ordres). */
+    private final double[] historiquePas = new double[TAILLE_HISTORIQUE];
+    private int nbPas;
+    private int prochainPas;
+    /** Dernier pas de cotation appliqué (-1 : aucun). */
+    private long dernierPas = -1;
+
+    /** Fonction paramétrique de la valeur sur le marché international (null : marche aléatoire interne). */
+    private volatile FonctionValeur fonction;
+
     protected Titre(String code, String libelle, long liquidite) {
         this.code = code;
         this.libelle = libelle;
@@ -62,9 +72,76 @@ public abstract class Titre {
         return cours;
     }
 
+    /** Pas de cotation autonome (sans gestionnaire de valeur) : marche aléatoire interne. */
     synchronized void pasDeCotation(Random alea) {
         evoluer(alea);
         enregistrer();
+        dernierPas++;
+        ajouterPointPas(cours);
+    }
+
+    /**
+     * Applique la valeur de référence calculée pour ce pas par le gestionnaire de valeur du
+     * titre. Sans effet si le pas est déjà appliqué : plusieurs gestionnaires de banque
+     * peuvent recevoir la même demande, le titre ne bouge qu'une fois.
+     *
+     * @return vrai si le cours a été mis à jour
+     */
+    synchronized boolean coter(long pas, double reference, Random alea) {
+        if (pas <= dernierPas || !Double.isFinite(reference) || !referenceAdmissible(reference)) {
+            return false;
+        }
+        suivre(reference, alea);
+        enregistrer();
+        dernierPas = pas;
+        ajouterPointPas(cours);
+        return true;
+    }
+
+    public synchronized long dernierPas() {
+        return dernierPas;
+    }
+
+    /** Reprise après rechargement : le prochain pas attendu suit celui de la base. */
+    synchronized void reprendreAuPas(long pas) {
+        dernierPas = pas;
+    }
+
+    /** Fait évoluer le cours vers la valeur de référence du marché international. */
+    protected abstract void suivre(double reference, Random alea);
+
+    /** Valeur de référence actuelle (point de départ de la fonction paramétrique). */
+    protected double reference() {
+        return etatInterne();
+    }
+
+    /** Garde-fou contre une demande aberrante (un rendement de 500 %, un prix négatif...). */
+    protected boolean referenceAdmissible(double reference) {
+        return reference > 0;
+    }
+
+    public FonctionValeur fonction() {
+        return fonction;
+    }
+
+    public void utiliserFonction(FonctionValeur f) {
+        fonction = f;
+    }
+
+    /** Cours de clôture des derniers pas, du plus ancien au plus récent (le dernier est celui de {@link #dernierPas()}). */
+    public synchronized double[] historiqueParPas() {
+        double[] res = new double[nbPas];
+        int debut = (prochainPas - nbPas + TAILLE_HISTORIQUE) % TAILLE_HISTORIQUE;
+        for (int i = 0; i < nbPas; i++) {
+            res[i] = historiquePas[(debut + i) % TAILLE_HISTORIQUE];
+        }
+        return res;
+    }
+
+    private void ajouterPointPas(double valeur) {
+        historiquePas[prochainPas] = valeur;
+        prochainPas = (prochainPas + 1) % TAILLE_HISTORIQUE;
+        nbPas = Math.min(nbPas + 1, TAILLE_HISTORIQUE);
     }
 
     private void enregistrer() {
@@ -94,8 +171,11 @@ public abstract class Titre {
         restaurerEtatInterne(etatInterne);
         nbPoints = 0;
         prochain = 0;
+        nbPas = 0;
+        prochainPas = 0;
         for (double v : points) {
             ajouterPoint(v);
+            ajouterPointPas(v);
         }
     }
 

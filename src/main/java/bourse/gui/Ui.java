@@ -8,6 +8,10 @@ import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JTextField;
+import javax.swing.Scrollable;
+import javax.swing.Timer;
 import javax.swing.JSpinner;
 import javax.swing.JTable;
 import javax.swing.SpinnerNumberModel;
@@ -15,6 +19,7 @@ import javax.swing.SwingWorker;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.rmi.ConnectException;
@@ -219,6 +224,166 @@ final class Ui {
         JPanel p = new JPanel(layout);
         p.setOpaque(false);
         return p;
+    }
+
+    /**
+     * Texte discret sur plusieurs lignes, qui se replie à la largeur que lui donne sa mise en
+     * page (sa largeur préférée est minime : il ne force jamais l'élargissement du conteneur).
+     */
+    static JLabel paragraphe(String texte, float taille) {
+        JLabel l = new Paragraphe();
+        l.setFont(Theme.police(Font.PLAIN, taille));
+        l.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground");
+        l.setText(texte);
+        return l;
+    }
+
+    /** Libellé HTML replié à sa largeur courante (voir {@link #paragraphe}). */
+    static final class Paragraphe extends JLabel {
+        private int derniereLargeur = -1;
+
+        @Override
+        public void setText(String texte) {
+            String t = texte == null ? "" : texte;
+            super.setText(t.startsWith("<html>") ? t : "<html>" + t.replace("&", "&amp;").replace("<", "&lt;") + "</html>");
+            derniereLargeur = -1;
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            if (isPreferredSizeSet()) {
+                return super.getPreferredSize();
+            }
+            Object v = getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey);
+            java.awt.Insets i = getInsets();
+            int largeur = (getWidth() > 0 ? getWidth() : 320) - i.left - i.right;
+            if (!(v instanceof javax.swing.text.View vue) || largeur <= 0) {
+                return super.getPreferredSize();
+            }
+            vue.setSize(largeur, 0);
+            int h = (int) Math.ceil(vue.getPreferredSpan(javax.swing.text.View.Y_AXIS));
+            return new Dimension(40, h + i.top + i.bottom);
+        }
+
+        @Override
+        public Dimension getMinimumSize() {
+            return new Dimension(40, getPreferredSize().height);
+        }
+
+        @Override
+        public void setBounds(int x, int y, int largeur, int hauteur) {
+            super.setBounds(x, y, largeur, hauteur);
+            if (largeur != derniereLargeur) {
+                derniereLargeur = largeur;
+                javax.swing.SwingUtilities.invokeLater(this::revalidate);
+            }
+        }
+    }
+
+    /** Montant saisi (« 1 250,50 € » accepté) ; NaN s'il est vide ou invalide. */
+    static double montant(String saisie) {
+        if (saisie == null || saisie.isBlank()) {
+            return Double.NaN;
+        }
+        try {
+            return Double.parseDouble(saisie.replace(" ", "").replace("\u00a0", "").replace("\u202f", "")
+                    .replace("€", "").replace(',', '.'));
+        } catch (NumberFormatException e) {
+            return Double.NaN;
+        }
+    }
+
+    /** Montant au format de saisie (« 1250,50 »), sans séparateur de milliers. */
+    static String saisieMontant(double montant) {
+        return String.format(Locale.FRANCE, "%.2f", montant).replace(",00", "");
+    }
+
+    /** Champ de saisie au style de l'application : texte indicatif et icône à gauche. */
+    static JTextField champ(String indication, String icone) {
+        JTextField t = new JTextField();
+        if (indication != null) {
+            t.putClientProperty("JTextField.placeholderText", indication);
+        }
+        if (icone != null) {
+            t.putClientProperty("JTextField.leadingIcon", Theme.icone(icone, 16));
+        }
+        t.putClientProperty("FlatLaf.style", "margin: 6,8,6,8");
+        return t;
+    }
+
+    /**
+     * Action irréversible en deux clics, sans fenêtre : le premier clic transforme le bouton
+     * en demande de confirmation ({@code demande}) pendant quelques secondes, le second
+     * exécute {@code action}.
+     */
+    static void aConfirmer(JButton bouton, String demande, Runnable action) {
+        Timer[] delai = new Timer[1];
+        String[] libelle = new String[1];
+        Runnable desarmer = () -> {
+            if (delai[0] != null) {
+                delai[0].stop();
+                delai[0] = null;
+                bouton.setText(libelle[0]);
+            }
+        };
+        bouton.addActionListener(e -> {
+            if (delai[0] == null) {
+                libelle[0] = bouton.getText();
+                bouton.setText(demande);
+                delai[0] = new Timer(4000, x -> desarmer.run());
+                delai[0].setRepeats(false);
+                delai[0].start();
+            } else {
+                desarmer.run();
+                action.run();
+            }
+        });
+    }
+
+    /** Défilement vertical d'un contenu qui suit la largeur disponible (formulaires, listes de cartes). */
+    static JScrollPane defilementVertical(JComponent contenu) {
+        JPanel suivi = new SuiviLargeur();
+        suivi.add(contenu, java.awt.BorderLayout.CENTER);
+        JScrollPane sp = new JScrollPane(suivi);
+        sp.setBorder(BorderFactory.createEmptyBorder());
+        sp.setOpaque(false);
+        sp.getViewport().setOpaque(false);
+        sp.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        sp.getVerticalScrollBar().setUnitIncrement(16);
+        return sp;
+    }
+
+    /** Panneau qui prend la largeur de la vue et sa hauteur préférée (ou celle de la vue si plus grande). */
+    private static final class SuiviLargeur extends JPanel implements Scrollable {
+        SuiviLargeur() {
+            super(new java.awt.BorderLayout());
+            setOpaque(false);
+        }
+
+        @Override
+        public java.awt.Dimension getPreferredScrollableViewportSize() {
+            return getPreferredSize();
+        }
+
+        @Override
+        public int getScrollableUnitIncrement(java.awt.Rectangle r, int orientation, int direction) {
+            return 16;
+        }
+
+        @Override
+        public int getScrollableBlockIncrement(java.awt.Rectangle r, int orientation, int direction) {
+            return Math.max(16, r.height - 32);
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportWidth() {
+            return true;
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportHeight() {
+            return getParent() != null && getParent().getHeight() > getPreferredSize().height;
+        }
     }
 
     static String hex(Color c) {

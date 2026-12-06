@@ -23,6 +23,7 @@ final class Segmente extends JComponent {
     private final String[] options;
     private final List<Supplier<Color>> couleurs;
     private final List<IntConsumer> ecouteurs = new ArrayList<>();
+    private final int[] pastilles;
     private int choix;
     private double position;
     private Timer animation;
@@ -31,6 +32,7 @@ final class Segmente extends JComponent {
     Segmente(String[] options, Supplier<Color>... couleurs) {
         this.options = options;
         this.couleurs = List.of(couleurs);
+        this.pastilles = new int[options.length];
         setFont(Theme.police(Font.BOLD, 13.5f));
         setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         addMouseListener(new MouseAdapter() {
@@ -66,6 +68,32 @@ final class Segmente extends JComponent {
         ecouteurs.add(c);
     }
 
+    /** Compteur affiché dans une pastille à côté du libellé de l'option {@code i} (0 : aucun). */
+    void setPastille(int i, int nombre) {
+        if (pastilles[i] != nombre) {
+            pastilles[i] = Math.max(0, nombre);
+            revalidate();
+            repaint();
+        }
+    }
+
+    private Font policePastille() {
+        return Theme.police(Font.BOLD, 10.5f);
+    }
+
+    /** Largeur de la pastille de l'option {@code i}, espace compris (0 sans pastille). */
+    private int largeurPastille(int i) {
+        if (pastilles[i] <= 0) {
+            return 0;
+        }
+        FontMetrics fm = getFontMetrics(policePastille());
+        return 6 + Math.max(16, fm.stringWidth(texte(pastilles[i])) + 10);
+    }
+
+    private static String texte(int n) {
+        return n > 99 ? "99+" : String.valueOf(n);
+    }
+
     @Override
     public Dimension getPreferredSize() {
         if (isPreferredSizeSet()) {
@@ -74,8 +102,8 @@ final class Segmente extends JComponent {
         // Chaque option a la largeur du libellé le plus long, plus une marge confortable.
         FontMetrics fm = getFontMetrics(getFont());
         int plusLong = 0;
-        for (String o : options) {
-            plusLong = Math.max(plusLong, fm.stringWidth(o));
+        for (int i = 0; i < options.length; i++) {
+            plusLong = Math.max(plusLong, fm.stringWidth(options[i]) + largeurPastille(i));
         }
         return new Dimension(Math.max(240, options.length * (plusLong + 32) + 8), 40);
     }
@@ -110,8 +138,25 @@ final class Segmente extends JComponent {
         for (int i = 0; i < options.length; i++) {
             double proximite = Math.max(0, 1 - Math.abs(position - i));
             g.setColor(ValeurAnimee.melange(Theme.texteDiscret(), Color.WHITE, proximite));
-            int x = (int) (4 + i * largeur + (largeur - fm.stringWidth(options[i])) / 2);
-            g.drawString(options[i], x, (h + fm.getAscent() - fm.getDescent()) / 2);
+            int lp = largeurPastille(i);
+            int x = (int) (4 + i * largeur + (largeur - fm.stringWidth(options[i]) - lp) / 2);
+            int base = (h + fm.getAscent() - fm.getDescent()) / 2;
+            g.drawString(options[i], x, base);
+            if (lp > 0) {
+                Font pf = policePastille();
+                FontMetrics fp = g.getFontMetrics(pf);
+                String n = texte(pastilles[i]);
+                int pw = lp - 6;
+                int ph = 16;
+                int px0 = x + fm.stringWidth(options[i]) + 6;
+                int py0 = (h - ph) / 2;
+                g.setColor(Theme.baisse());
+                g.fillRoundRect(px0, py0, pw, ph, ph, ph);
+                g.setColor(Color.WHITE);
+                g.setFont(pf);
+                g.drawString(n, px0 + (pw - fp.stringWidth(n)) / 2, py0 + (ph + fp.getAscent() - fp.getDescent()) / 2);
+                g.setFont(getFont());
+            }
         }
         g.dispose();
     }

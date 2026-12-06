@@ -1,9 +1,14 @@
 package bourse.commun;
 
-/** Nature d'un titre coté. */
+/**
+ * Catégorie d'actif coté. Pour en ajouter une : une constante ici (son libellé), une
+ * sous-classe de {@code Titre} côté serveur, et une fabrique enregistrée dans
+ * {@code Catalogue.CATEGORIES} ; les titres se déclarent ensuite dans le catalogue.
+ */
 public enum TypeTitre {
     ACTION("Action"),
-    OBLIGATION("Obligation");
+    OBLIGATION("Obligation"),
+    MATIERE_PREMIERE("Matière première");
 
     private final String libelle;
 

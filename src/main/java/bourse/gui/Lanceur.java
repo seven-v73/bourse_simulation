@@ -30,7 +30,8 @@ import java.util.function.Supplier;
 /**
  * Point d'entrée unique et fenêtre unique de l'application.
  *
- * <p>Tous les espaces (accueil et serveur, client bancaire, gros porteur, salle de marché)
+ * <p>Tous les espaces (accueil et serveur, client bancaire, gros porteur, salle de marché,
+ * administration)
  * s'affichent dans cette fenêtre : barre latérale permanente, en-tête commun avec bouton
  * « Retour » (aussi Alt+←), historique de navigation. Aucune autre fenêtre ne s'ouvre.</p>
  *
@@ -67,6 +68,12 @@ public final class Lanceur extends JFrame {
             ServeurBourse.main(reste);
             return;
         }
+        if (args.length > 0 && args[0].equalsIgnoreCase("local")) {
+            String[] reste = new String[args.length - 1];
+            System.arraycopy(args, 1, reste, 0, reste.length);
+            bourse.serveur.SimulationLocale.main(reste);
+            return;
+        }
         boolean distant = args.length > 1 && args[0].equalsIgnoreCase("--distant");
         SwingUtilities.invokeLater(() -> {
             Marque.installer();
@@ -91,6 +98,7 @@ public final class Lanceur extends JFrame {
         enregistrer("client", "Espace client", "banque", new EcranClient());
         enregistrer("porteur", "Gros porteur", "eclair", new EcranGrosPorteur());
         enregistrer("marche", "Salle de marché", "graphique", new EcranMarche());
+        enregistrer("admin", "Administration", "cadenas", new EcranAdministration());
 
         JButton theme = Ui.boutonSecondaire("Changer de thème", Theme.sombre() ? "soleil" : "lune");
         theme.addActionListener(e -> Theme.basculer());

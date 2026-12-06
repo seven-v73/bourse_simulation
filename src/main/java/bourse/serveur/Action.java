@@ -12,6 +12,7 @@ import java.util.Random;
  */
 public class Action extends Titre {
 
+
     private static final double RAPPEL = 0.03;
 
     private final double volatilite;
@@ -38,6 +39,15 @@ public class Action extends Titre {
     @Override
     protected void evoluer(Random alea) {
         valeurFondamentale *= Math.exp(volatilite * 0.3 * alea.nextGaussian());
+        cours *= Math.exp(volatilite * alea.nextGaussian());
+        cours += RAPPEL * (valeurFondamentale - cours);
+        cours = Math.max(0.01, cours);
+    }
+
+    /** La valeur fondamentale est donnée par le marché international ; le cours y revient peu à peu. */
+    @Override
+    protected void suivre(double reference, Random alea) {
+        valeurFondamentale = reference;
         cours *= Math.exp(volatilite * alea.nextGaussian());
         cours += RAPPEL * (valeurFondamentale - cours);
         cours = Math.max(0.01, cours);

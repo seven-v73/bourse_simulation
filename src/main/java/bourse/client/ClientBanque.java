@@ -129,6 +129,11 @@ public class ClientBanque {
                         Affichage.euros(e.valeurTitres()), Affichage.euros(e.liquidites()),
                         Affichage.euros(v), delta);
             }
+
+            @Override
+            public void messageRecu(bourse.commun.MessageClient m) {
+                System.out.printf("[%tT] Message de la banque — %s : %s%n", System.currentTimeMillis(), m.titre(), m.texte());
+            }
         };
         ObservateurCompte souche = Reseau.exporter((ObservateurCompte) obs);
         banque.abonner(jeton, souche);

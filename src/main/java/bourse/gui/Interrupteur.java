@@ -64,6 +64,11 @@ final class Interrupteur extends JComponent {
     }
 
     @Override
+    public Dimension getMinimumSize() {
+        return getPreferredSize();
+    }
+
+    @Override
     public Dimension getPreferredSize() {
         FontMetrics fm = getFontMetrics(getFont());
         return new Dimension(44 + 10 + fm.stringWidth(libelle), 26);

@@ -93,6 +93,11 @@ final class Sessions<T> {
         }
     }
 
+    /** Ferme toutes les sessions qui désignent cette valeur (compte clôturé). */
+    void fermerTout(T valeur) {
+        sessions.values().removeIf(s -> s.valeur == valeur);
+    }
+
     int taille() {
         return sessions.size();
     }

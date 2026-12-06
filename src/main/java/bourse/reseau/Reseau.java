@@ -48,7 +48,7 @@ public final class Reseau {
      */
     static final String FILTRE = String.join(";",
             "maxdepth=20", "maxrefs=100000", "maxbytes=10000000", "maxarray=1000000",
-            "bourse.commun.*",
+            "bourse.commun.**", "bourse.espace.**", "bourse.protocole.*",
             "java.lang.*", "java.lang.reflect.Proxy", "java.util.*", "java.time.*", "java.rmi.**", "java.net.InetAddress",
             "java.net.Inet4Address", "java.net.Inet6Address", "java.net.InetAddress$*",
             "sun.rmi.**", "jdk.proxy*", "com.sun.proxy.*",

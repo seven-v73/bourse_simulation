@@ -9,7 +9,7 @@
   <img alt="Web sans framework" src="https://img.shields.io/badge/Web-HTML%2FCSS%2FJS%20%2B%20SSE-2563EB">
   <img alt="HTTPS" src="https://img.shields.io/badge/HTTPS-TLS%20auto--sign%C3%A9-2563EB">
   <img alt="Base H2 2.4" src="https://img.shields.io/badge/Base-H2%202.4-0B1B34">
-  <img alt="68 tests JUnit 6" src="https://img.shields.io/badge/Tests-68%20%C2%B7%20JUnit%206-10B981?logo=junit5&logoColor=white">
+  <img alt="100 tests JUnit 6" src="https://img.shields.io/badge/Tests-100%20%C2%B7%20JUnit%206-10B981?logo=junit5&logoColor=white">
   <img alt="Windows, Linux, macOS" src="https://img.shields.io/badge/Plateformes-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-64748B">
   <img alt="Application autonome" src="https://img.shields.io/badge/Paquet-jpackage%20(Java%20inclus)-64748B?logo=openjdk&logoColor=white">
 </p>
@@ -21,7 +21,7 @@ machines.
 - Des **gros porteurs** passent des ordres massifs qui déplacent les cours.
 - Chaque mouvement est poussé en temps réel à tous les postes connectés. La valeur des portefeuilles de chaque client évolue donc sous ses yeux.
 - **Tous les appareils du réseau local** peuvent se connecter : les ordinateurs avec l'application Java (RMI), et les téléphones, tablettes ou PC sans Java avec une interface web adaptée au mobile.
-- Comptes, portefeuilles, ordres et cours sont enregistrés dans une **base de données H2**. Une opération n'est confirmée qu'une fois écrite sur disque, et tout est retrouvé au redémarrage du serveur.
+- Comptes, portefeuilles, ordres et cours sont enregistrés dans une **base de données H2**. Une opération n'est confirmée qu'une fois écrite sur disque ; si la base refuse une écriture, l'utilisateur en est averti et le compte est réécrit automatiquement. Tout est retrouvé au redémarrage du serveur.
 - Mots de passe hachés avec **PBKDF2**, sessions qui expirent, tentatives limitées, montants **au centime**, **HTTPS** pour l'interface web et filtrage des objets reçus par RMI.
 
 <p align="center">
@@ -45,6 +45,7 @@ machines.
   - [Pourquoi ces choix](#pourquoi-ces-choix)
   - [Prérequis](#prérequis)
 - [Architecture](#architecture)
+- [Exigences du sujet : les trois étapes](#exigences-du-sujet--les-trois-étapes)
 - [Base de données](#base-de-données)
 - [Points techniques](#points-techniques)
 - [Tests](#tests)
@@ -57,8 +58,9 @@ machines.
 
 | Rôle | Ce qu'il peut faire |
 |---|---|
-| **Client bancaire** | Se connecter à sa banque et suivre un tableau de bord en direct : valeur totale, liquidités, plus-values latentes, répartition et **courbe d'évolution du patrimoine**. Gérer plusieurs portefeuilles (par exemple Principal et PEA), acheter et vendre au marché avec un récapitulatif des frais, ou placer des **ordres à cours limité et stop** que la banque exécute quand le cours les atteint. Déposer et retirer des fonds, consulter l'historique des opérations. |
-| **Gros porteur** | Entrer sur le marché avec un compte protégé par mot de passe. Passer des ordres de bloc dont l'impact est visible immédiatement chez tous les clients. Activer une stratégie automatique : accumulation, conservation puis distribution. Suivre un journal coloré des exécutions. |
+| **Client bancaire** | Se connecter à sa banque et suivre un tableau de bord en direct : valeur totale, liquidités, plus-values latentes, répartition et **courbe d'évolution du patrimoine**. Gérer plusieurs portefeuilles (par exemple Principal et PEA), acheter et vendre au marché avec un récapitulatif des frais, ou placer des **ordres à cours limité et stop** que la banque exécute quand le cours les atteint. Déposer et retirer des fonds, consulter l'historique des opérations. **Virer** de l'argent à un client de sa banque ou de l'autre. Régler sa **gestion différenciée** : découvert autorisé, virement automatique du portefeuille vers le compte. Passer des **ordres à terme**, réglés en fin de mois simulé. Lire sa **messagerie** : alertes, virements reçus, avis des gros porteurs. Voir le **graphique des composantes** de son portefeuille avec les interventions des gros porteurs. **Clôturer** son compte. |
+| **Administrateur** | Lister tous les comptes des deux banques. Fermer les comptes négatifs depuis N jours. Régler N, M et le seuil des alertes. Suspendre ou réactiver les gros porteurs automatiques. Consulter le journal des requêtes à en-tête et le contenu de l'espace de tuples. Disponible dans l'application Java et sur le web (`#/admin`). |
+| **Gros porteur** | Entrer sur le marché avec un compte protégé par mot de passe. Passer des ordres de bloc dont l'impact est visible immédiatement chez tous les clients. Activer une stratégie automatique choisie dans une liste : cycle accumulation / distribution, suiveur de tendance, contrarien ou aléatoire. Suivre un journal coloré des exécutions. |
 | **Salle de marché** | Voir un bandeau défilant, une carte des titres teintée selon leur variation et un graphique détaillé avec réticule au survol. |
 | **Navigateur / mobile** | Se connecter ou **ouvrir un compte** depuis un téléphone, suivre son portefeuille et son évolution en direct, passer des ordres au marché, limités ou stop depuis une feuille glissante, annuler un ordre en attente, consulter l'historique. En HTTP ou en HTTPS. La salle de marché est consultable sans compte. |
 | **Serveur** | Coter les titres périodiquement, exécuter les ordres (y compris les ordres en attente dès qu'ils sont déclenchés), verser les coupons et diffuser les cours et les comptes aux abonnés. Enregistrer chaque changement en base, et s'annoncer sur le réseau local. |
@@ -158,6 +160,7 @@ Les commandes sont les mêmes avec `lancer.bat` sous Windows :
 
 ```bash
 ./lancer.sh serveur                          # serveur seul, sans interface (adresse détectée)
+./lancer.sh local 60 400 6                   # simulation locale multi-activités (60 s, 1 jour = 400 ms, 6 clients)
 ./lancer.sh --distant 192.168.1.10 1099      # poste relié à un serveur précis
 ./lancer.sh reinitialiser                    # efface la base : données de démo recréées
 ./lancer.sh paquet                           # application autonome, Java inclus (dist/)
@@ -319,7 +322,7 @@ H2, QR Code generator) s'y ajoutent, tous embarqués dans `lib/` : il n'y a ni s
 | **Base de données** | H2 (embarquée, JDBC) | 2.4.240 | Fichier `donnees/cotalis.mv.db`, mode `AUTO_SERVER` pour l'interroger à chaud |
 | **Cryptographie** | JCA / JSSE (`javax.crypto`, `javax.net.ssl`) | JDK | PBKDF2-HMAC-SHA256, `SecureRandom` pour les jetons, TLS pour HTTPS |
 | | `keytool` | JDK | Création du certificat auto-signé (clé EC P-256) au premier démarrage |
-| **Tests** | JUnit Jupiter | 6.1.3 | 68 tests unitaires et d'intégration |
+| **Tests** | JUnit Jupiter | 6.1.3 | 70 tests unitaires et d'intégration |
 | | `java.net.http.HttpClient` | JDK | Appels réels à l'API web, en HTTP et en HTTPS |
 | **Construction** | `outils/Construire.java` | — | Programme Java unique, lancé sans compilation préalable : bibliothèques (vérifiées par SHA-256), `javac`, `jar` et `jpackage` via l'API `ToolProvider`, sous tous les systèmes |
 | | `lancer.sh` · `lancer.bat` | — | Lanceurs de quelques lignes pour Linux/macOS et Windows, mêmes commandes |
@@ -427,8 +430,122 @@ Le flux d'un ordre de gros porteur se déroule ainsi :
 | `bourse.web` | Serveur HTTP et HTTPS du JDK : fichiers de l'interface web, API JSON, flux en direct (SSE), certificat auto-signé. |
 | `bourse.reseau` | Adresse annoncée sur le réseau local, ports, découverte UDP des serveurs, filtre de désérialisation RMI. |
 | `bourse.gui` | Interface Swing + FlatLaf : fenêtre unique (`Lanceur`) qui affiche les écrans (`Ecran*`) avec historique de navigation, et une vingtaine de composants animés sur mesure. |
-| `bourse.porteur` | Stratégie du gros porteur, utilisable en console ou depuis l'interface. |
+| `bourse.protocole` | Protocole à en-tête : `Requete` (en-tête + corps), `Reponse` (en-tête avec statut + contenu), journal des requêtes. |
+| `bourse.espace` | Espace de tuples maison (API de type JavaSpaces : écrire, lire, prendre, notifier, baux) et entrées échangées par les activités. |
+| `bourse.porteur` | Gros porteurs : client console ou graphique, activité automatique (`ActiviteGrosPorteur`) et stratégies interchangeables (`strategie/`). |
 | `bourse.client` | Clients en console. |
+
+## Exigences du sujet : les trois étapes
+
+Cotalis répond au sujet « Simulation de porteurs en bourse » (projet Java n° 8). Chaque
+exigence est reliée ci-dessous au code qui la réalise.
+
+### Étape de base : mode local multi-activités
+
+`./lancer.sh local [durée_s] [période_ms] [clients]` lance `bourse.serveur.SimulationLocale`.
+Tout tourne dans une seule JVM, sans registre RMI ni base de données, avec une activité
+(un fil) par rôle :
+
+- **les banques** : chaque `Banque` a une file de requêtes et 4 activités qui la vident ;
+- **la gestion** : une activité qui liste les comptes à intervalles réguliers, puis ferme ceux qui sont négatifs depuis N jours (`Administration.fermerComptesNegatifs`) ;
+- **les clients** : une activité par client, avec quatre comportements. L'investisseur achète et vend. Le dépensier retire trop et finit fermé. Le dormant ne fait rien et reçoit l'alerte d'inactivité. Le généreux fait des virements, y compris vers l'autre banque.
+
+**Toutes les opérations sont des requêtes à en-tête** (`bourse.protocole`). Une requête
+est composée de deux parties :
+
+- un `EnTete` : version, type, numéro, émetteur, jeton de session et horodatage ;
+- un corps nommé, par exemple `montant` ou `code`.
+
+La banque répond par une `Reponse`. Son `EnTeteReponse` reprend le numéro de la
+requête et donne le statut (`OK`, `REFUS`, `SESSION_EXPIREE`, `NON_ENREGISTREE`
+ou `ERREUR`), le motif et la durée de traitement. Les méthodes RMI habituelles
+(`deposer`, `acheter`…) construisent elles aussi une requête, qui passe par la même file
+de la banque. L'administration consulte les 300 dernières requêtes, jeton masqué.
+
+| Opération demandée | Type de requête |
+|---|---|
+| Ouverture de compte, connexion | `OUVERTURE`, `CONNEXION` |
+| Retrait, dépôt | `RETRAIT`, `DEPOT` |
+| Virement (même banque ou autre banque) | `VIREMENT` |
+| Clôture par le titulaire | `CLOTURE` (mot de passe, titres vendus, solde positif) |
+| Consultation avec les 10 dernières opérations | `CONSULTATION`, `DERNIERES_OPERATIONS` |
+| Administration : liste des comptes, fermeture des comptes négatifs depuis N jours | `AdministrationService` (mot de passe administrateur) |
+
+### Étape intermédiaire : mode réseau et gestion différenciée
+
+- **Réseau** : le serveur publie les banques, le marché et `Administration` dans le registre RMI. L'interface web offre les mêmes fonctions aux navigateurs.
+- **Messages aux clients** (`MessageClient`, poussés en direct et conservés en base) : deux alertes sont prévues.
+  - Compte **négatif depuis N jours**.
+  - **Liquidités au-dessus d'un seuil sans opération depuis M jours**.
+
+  N, M et le seuil sont modifiables par l'administrateur et enregistrés en base. D'autres messages sont envoyés : virement reçu, virement automatique, règlement à terme, avis gros porteur, ordre exécuté et clôture.
+- **Portefeuilles** d'actions, d'obligations et de matières premières : achat, vente, montant (valeur totale) et dernières opérations.
+- **Gestion différenciée** (`ProfilGestion`, réglée par chaque client) :
+  - un **découvert autorisé**, plafonné par sa banque (5 000 € chez BanqueAlpha, 2 000 € chez CreditNord) ;
+  - un **virement automatique** du portefeuille vers le compte. Quand les liquidités passent sous le seuil, la banque vend des titres du portefeuille choisi pour remonter au montant visé.
+
+### Étape avancée : gros porteurs, gestionnaires de valeur et espace de tuples
+
+Les activités se coordonnent par un **espace de tuples maison**, `bourse.espace.EspaceTuples`.
+Il reprend le modèle de JavaSpaces, sans dépendre d'un produit Jini ou Apache River
+aujourd'hui abandonné :
+
+- un champ public non nul d'un gabarit doit être égal dans l'entrée ; `null` sert de joker ;
+- `ecrire`, `lire` et `prendre` existent en version bloquante ou non, ainsi qu'en lot ;
+- `notifier` prévient un écouteur des écritures qui correspondent à un gabarit ;
+- chaque entrée a un **bail** que l'on peut renouveler ou annuler ;
+- l'espace stocke une copie par sérialisation.
+
+L'espace est accessible en RMI : `-Dcotalis.espace.distant=oui` le publie sous le nom
+`Espace`.
+
+Un jour de bourse (un « pas ») se déroule ainsi :
+
+```mermaid
+sequenceDiagram
+    participant H as Horloge
+    participant V as Gestionnaire de valeur<br/>(un par titre)
+    participant B as Gestionnaire de banque<br/>(un par banque)
+    participant G as Gros porteur<br/>(un par robot)
+    participant X as Exécuteur d'ordres
+    G->>X: OrdreBloc (espace)
+    X-->>G: ResultatOrdre + Influence (espace)
+    H->>V: Top(pas)
+    V->>B: DemandeMiseAJour(banque, titre, pas, valeur de référence)
+    B->>B: lit les Influence du pas, met le titre à jour pour tous les clients
+    B->>H: CompteRendu(banque, pas)
+    H->>H: coupons, enregistrement, diffusion des cours
+```
+
+- **Gestionnaires de valeur** : chaque titre a une activité qui calcule sa valeur de référence avec une **fonction paramétrique** lue dans le catalogue (`aleatoire`, `cycle` ou `retour` à la moyenne). Elle envoie ensuite une demande de mise à jour à chaque gestionnaire de banque.
+- **Gestionnaires de banque** : ils combinent la valeur de référence et l'effet des gros porteurs (les `Influence` publiées dans l'espace). Ils mettent alors le cours à jour pour tous les clients (la cotation est idempotente : un pas n'est appliqué qu'une fois). Ils règlent aussi les ordres à terme en fin de mois, envoient les alertes et déclenchent les virements automatiques.
+- **Gros porteurs automatiques** : une activité par robot, chacun avec une stratégie.
+  - Fonds Titan : accumulation / distribution.
+  - Momentum Capital : suiveur de tendance.
+  - Arbitrage Sud : contrarien.
+
+  Les robots déposent leurs ordres dans l'espace et l'exécuteur du marché les traite. L'administrateur peut les suspendre ; `-Dcotalis.robots=non` les désactive.
+- **Graphique des composantes** : pour chaque ligne du portefeuille, le cours jour par jour, avec des marqueurs aux jours où un gros porteur a agi sur le titre (`BanqueService.composantes`).
+- **Ordres à terme** : les titres sont livrés le jour de l'ordre, et les espèces sont réglées à la fin du mois simulé (un pas = un jour ouvré à partir du 2 janvier 2026).
+
+### Flexibilité
+
+- **Nouveau titre** : une ligne dans `catalogue.txt`. Le fichier de l'application peut être remplacé par `donnees/catalogue.txt`, sans recompiler.
+
+  ```
+  matiere ; CUIV ; Cuivre ; cours=9.20 ; volatilite=0.006 ; liquidite=500000 ; unite=kg ; fonction=cycle(0.05, 120, 0, 0.002)
+  ```
+- **Nouvelle catégorie d'actifs** : une sous-classe de `Titre` et une fabrique ajoutée à `Catalogue.CATEGORIES`.
+- **Nouvelle fonction de valeur** : une implémentation de `FonctionValeur` et un cas dans `Fonctions.lire`.
+- **Nouveau comportement de gros porteur** : une classe qui implémente `Strategie` (méthode `decider(Contexte)`) et une ligne `Strategies.enregistrer(...)`. Elle devient alors disponible pour les robots, le poste gros porteur et `GrosPorteur` en console.
+
+### Réglages du serveur
+
+| Propriété | Effet |
+|---|---|
+| `-Dcotalis.admin.motDePasse=...` | Mot de passe de l'administration. Sans cette propriété, il est tiré au hasard et affiché au démarrage. |
+| `-Dcotalis.robots=non` | Pas de gros porteurs automatiques. |
+| `-Dcotalis.espace.distant=oui` | Publie l'espace de tuples dans le registre RMI, pour des participants sur d'autres machines (réseau de confiance). |
 
 ## Base de données
 
@@ -612,7 +729,11 @@ l'objet. Cotalis traite le problème des deux côtés :
 mvn test
 ```
 
-Il y a **68 tests JUnit**. Ils couvrent :
+Il y a **100 tests JUnit**. Ils couvrent :
+
+- l'**espace de tuples** : gabarits et joker, prendre exclusif, copie, attente bloquante, baux (échéance, renouvellement, annulation), notifications ;
+- la **gestion des comptes** : protocole à en-tête (numéro, statuts, version, journal sans jeton), consultation des 10 dernières opérations, virements entre banques, découvert, virement automatique, alerte puis fermeture d'un compte débiteur depuis N jours, alerte d'inactivité, règles de l'administration, ordres à terme réglés en fin de mois, clôture, calendrier, catalogue et fonctions paramétriques ;
+- la **cotation par l'espace** : horloge, gestionnaires de valeur et de banque, gros porteur automatique dont l'influence est publiée, registre des stratégies ;
 
 - le modèle de prix : impact proportionnel, prix moyen, plafond, prix au centime, refus d'un ordre hors budget sans toucher au cours, prix actuariel, historique ;
 - les règles métier : frais et PRU, vente à découvert refusée, provision insuffisante, coupons ;
@@ -621,8 +742,8 @@ Il y a **68 tests JUnit**. Ils couvrent :
 - la **sécurité** : PBKDF2 et migration des anciennes empreintes, robustesse des mots de passe, expiration des sessions (horloge simulée), blocage après 5 échecs puis doublement, comptes de gros porteurs protégés ;
 - le **filtre de désérialisation**, en mémoire et lors d'un aller-retour RMI réel (registre, appels, exceptions, rappels) ;
 - l'influence d'un gros porteur sur la valeur des portefeuilles de tous les clients, et la concurrence ;
-- la **persistance** : redémarrage complet (comptes, portefeuilles, historique, cours, gros porteurs, ordres en attente, évolution, empreintes), opération confirmée déjà lisible en base, migration d'une base de l'ancienne version ;
-- l'**API web** : parcours client, sessions et 401, ouverture de compte, flux en direct, en-têtes de sécurité, limitation des tentatives, ordres limités, évolution, **HTTPS** (certificat créé, réutilisé, recréé si l'adresse change ; redirection) ;
+- la **persistance** : redémarrage complet (comptes, portefeuilles, historique, cours, gros porteurs, ordres en attente, évolution, empreintes, profil de gestion, engagements à terme, messages lus ou non, comptes clos, règles), opération confirmée déjà lisible en base, écriture refusée par la base puis rattrapée sans perte ni doublon, migration d'une base de l'ancienne version ;
+- l'**API web** : parcours client, virement, profil, ordre à terme, composantes, clôture, administration (connexion, freinage, fermeture d'un compte négatif), sessions et 401, ouverture de compte, flux en direct, en-têtes de sécurité, limitation des tentatives, ordres limités, évolution, **HTTPS** (certificat créé, réutilisé, recréé si l'adresse change ; redirection) ;
 - la **navigation** de la fenêtre unique (retours, onglets, étapes inutiles sautées, historique borné) ;
 - la **portabilité** : dossier des données sous Windows, Linux et macOS (application autonome ou non), interfaces réseau virtuelles de Windows écartées ;
 - la **découverte réseau** par diffusion UDP.
@@ -641,7 +762,9 @@ Il y a **68 tests JUnit**. Ils couvrent :
 │   ├── web/                  serveur HTTP : API JSON et flux SSE
 │   ├── reseau/               adresse réseau, ports, découverte UDP
 │   ├── gui/                  interface Swing : fenêtre unique, écrans, composants
-│   ├── porteur/              gros porteur
+│   ├── protocole/            requêtes et réponses à en-tête
+│   ├── espace/               espace de tuples (API JavaSpaces maison) et entrées
+│   ├── porteur/              gros porteurs et leurs stratégies
 │   └── client/               clients console
 ├── src/main/resources/
 │   └── bourse/web/           interface web (HTML, CSS, JavaScript sans dépendance)
@@ -687,6 +810,7 @@ devient blanc en thème sombre.
 - La maturité des obligations reste fixe pendant la simulation.
 - L'interface web peut passer en HTTPS, mais avec un certificat auto-signé (avertissement du navigateur à la première visite). RMI n'est pas chiffré : les postes Java sont faits pour un réseau local de confiance. Le filtre de désérialisation empêche l'exécution de code à distance, pas l'écoute du trafic. Pour exposer Cotalis sur Internet, il faudrait un vrai certificat et TLS pour RMI.
 - Un client ne peut pas lancer deux sessions dans la même application Java (une session par fenêtre, par choix de conception) ; d'autres postes ou l'interface web permettent plusieurs clients simultanés.
+- L'espace de tuples est une implémentation maison de l'API JavaSpaces, et non le produit Jini/Apache River : il n'offre ni transactions ni persistance. Les activités qui l'utilisent tolèrent la perte d'une entrée : un pas non traité à temps est coté par le marché lui-même.
 - Tous les titres sont fictifs : Nexa Technologies, Énergies Boréales, Delta Aéronautique…
 
 ## Auteur

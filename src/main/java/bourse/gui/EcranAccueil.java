@@ -53,6 +53,8 @@ final class EcranAccueil extends Ecran {
     private final JButton demarrer = Ui.boutonPrincipal("Démarrer le serveur", "jouer", Theme.accent());
     private final PastilleStatut etat = new PastilleStatut();
     private final JLabel adresse = Ui.discret(" ", 11.5f);
+    /** Mot de passe administrateur du serveur démarré sur ce poste (vide sinon). */
+    private final JLabel motDePasseAdmin = Ui.discret(" ", 11.5f);
     private final JTextPane journal = new JTextPane();
     private final Timer suivi = new Timer(2000, e -> suivreMarche());
     private volatile boolean suiviEnCours;
@@ -116,8 +118,19 @@ final class EcranAccueil extends Ecran {
         JPanel p = Ui.transparent(new BorderLayout(0, 2));
         p.add(Ui.discret("SERVEUR", 10.5f), BorderLayout.NORTH);
         p.add(Ui.ligne(0, etat), BorderLayout.CENTER);
-        adresse.setBorder(BorderFactory.createEmptyBorder(0, 4, 8, 0));
-        p.add(adresse, BorderLayout.SOUTH);
+        adresse.setBorder(BorderFactory.createEmptyBorder(0, 4, 0, 0));
+        motDePasseAdmin.setBorder(BorderFactory.createEmptyBorder(1, 4, 8, 0));
+        motDePasseAdmin.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+        motDePasseAdmin.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                app.aller(ServeurBourse.motDePasseAdmin() != null ? "admin" : "accueil");
+            }
+        });
+        JPanel bas = Ui.transparent(new BorderLayout(0, 0));
+        bas.add(adresse, BorderLayout.NORTH);
+        bas.add(motDePasseAdmin, BorderLayout.SOUTH);
+        p.add(bas, BorderLayout.SOUTH);
         p.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
         p.setToolTipText("Ouvrir l'accueil (serveur et journal)");
         p.addMouseListener(new MouseAdapter() {
@@ -263,6 +276,7 @@ final class EcranAccueil extends Ecran {
             periode.setEnabled(false);
             rechercher.setEnabled(false);
             carteQr.definir(ServeurBourse.adresseWeb());
+            afficherMotDePasseAdmin();
             Toast.succes(this, "Serveur démarré", ServeurBourse.adresseWeb() != null
                     ? "Accessible sur le réseau : postes Java via " + h + ", navigateurs via " + ServeurBourse.adresseWeb() + "."
                     : "Marché, BanqueAlpha et CreditNord sont en ligne sur le port " + p + ".");
@@ -279,6 +293,18 @@ final class EcranAccueil extends Ecran {
                 Ui.erreur(this, ex);
             }
         });
+    }
+
+    /** Mot de passe de l'administration, discret, sous l'adresse du serveur (barre latérale). */
+    private void afficherMotDePasseAdmin() {
+        String mdp = ServeurBourse.motDePasseAdmin();
+        if (mdp == null) {
+            motDePasseAdmin.setText(" ");
+            motDePasseAdmin.setToolTipText(null);
+            return;
+        }
+        motDePasseAdmin.setText("Admin : " + mdp);
+        motDePasseAdmin.setToolTipText("Mot de passe administrateur de ce serveur — cliquer pour ouvrir l'administration");
     }
 
     /** Alimente le bandeau défilant (commun à tous les écrans) avec les cours du serveur choisi. */

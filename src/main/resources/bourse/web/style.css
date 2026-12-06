@@ -274,7 +274,7 @@ main.vue { padding: 18px 16px calc(var(--barre) + 24px + var(--bas)); max-width:
 .vide { padding: 28px 18px; text-align: center; color: var(--discret); }
 
 .outils-marche { display: grid; gap: 10px; margin-bottom: 14px; }
-@media (min-width: 720px) { .outils-marche { grid-template-columns: 1fr 300px; } }
+@media (min-width: 720px) { .outils-marche { grid-template-columns: 1fr 400px; } }
 
 /* ------------------------------------------------------------ marché : liste + panneau */
 .grille-marche { display: grid; gap: 16px; }
@@ -327,7 +327,12 @@ main.vue { padding: 18px 16px calc(var(--barre) + 24px + var(--bas)); max-width:
 
 /* ------------------------------------------------------------ salle de marché (publique) */
 .bandeau { overflow: hidden; border-bottom: 1px solid var(--bordure); background: var(--surface); white-space: nowrap; }
-.bandeau .piste { display: inline-flex; gap: 28px; padding: 9px 0; animation: defile 40s linear infinite; font-size: 13px; }
+.bandeau .piste { display: inline-flex; gap: 28px; padding: 9px 0; animation: defile 90s linear infinite; font-size: 13px; }
+.bandeau:hover .piste, .bandeau.pause .piste { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .bandeau { overflow-x: auto; }
+  .bandeau .piste { animation: none; }
+}
 .bandeau .piste span b { margin-right: 6px; }
 @keyframes defile { to { transform: translateX(-50%); } }
 .tuiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
@@ -391,3 +396,104 @@ dialog .boutons { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .carte.evolution .vide { height: 100%; display: grid; place-items: center; }
 .ordre-attente .btn { grid-row: span 2; align-self: center; min-height: 34px; padding: 0 14px; }
 .ordre-attente .lib { white-space: normal; }
+
+/* ------------------------------------------------------------ gestion du compte, messagerie, administration */
+[data-theme="dark"] {
+  --serie-1: #338ced; --serie-2: #e76624; --serie-3: #00a888; --serie-4: #d28e05; --serie-5: #e24d8b; --serie-6: #9887ef;
+}
+[data-theme="light"] {
+  --serie-1: #257de0; --serie-2: #f47230; --serie-3: #00b894; --serie-4: #f2a600; --serie-5: #ee7fac; --serie-6: #6a4ce2;
+}
+
+.onglets { grid-template-columns: repeat(5, 1fr); }
+.onglets a, .laterale nav a { position: relative; }
+.nonlus {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+  background: var(--baisse); color: #fff; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1;
+}
+.onglets .nonlus { position: absolute; top: 6px; left: calc(50% + 6px); }
+.laterale nav .nonlus { margin-left: auto; }
+
+.jour-simule { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--discret); white-space: nowrap; }
+.jour-simule svg.ico { width: 16px; height: 16px; }
+.laterale .jour-simule { white-space: normal; padding: 8px 12px; border-radius: 10px; background: var(--surface-2); margin-top: -8px; }
+.marque small .jour-court { font-size: 12px; font-weight: 500; }
+@media (max-width: 560px) { .page-admin .entete-direct .jour-simule, .masque-mobile { display: none; } }
+
+.alerte {
+  display: flex; gap: 12px; align-items: flex-start; margin-bottom: 16px; padding: 12px 14px; border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ambre) 45%, transparent); background: color-mix(in srgb, var(--ambre) 12%, var(--surface));
+}
+.alerte svg.ico { color: var(--ambre); margin-top: 1px; }
+.alerte strong { display: block; }
+.alerte span { font-size: 13.5px; color: var(--discret); }
+.alerte.grave { border-color: color-mix(in srgb, var(--baisse) 50%, transparent); background: color-mix(in srgb, var(--baisse) 12%, var(--surface)); }
+.alerte.grave svg.ico { color: var(--baisse); }
+
+.actions-compte { grid-template-columns: repeat(4, 1fr); }
+.actions-compte a.btn { color: inherit; }
+
+.pile { display: grid; gap: 16px; align-content: start; }
+.formulaire { display: grid; gap: 14px; }
+.formulaire .deux { display: grid; gap: 14px; }
+@media (min-width: 560px) { .formulaire .deux { grid-template-columns: 1fr 1fr; } }
+.aide { margin: 0; font-size: 12.5px; color: var(--discret); font-weight: 500; }
+.interrupteur { display: flex; align-items: center; gap: 10px; font-weight: 600; cursor: pointer; }
+.interrupteur input { width: 20px; height: 20px; accent-color: var(--accent); flex: none; }
+.zone-danger { border-color: color-mix(in srgb, var(--baisse) 35%, var(--bordure)); }
+.zone-danger .corps { display: grid; gap: 12px; }
+.texte-dialogue { margin: 0; color: var(--discret); font-size: 14px; }
+.btn.petit { min-height: 32px; padding: 0 12px; font-size: 13px; }
+
+.message { padding: 14px 18px; border-top: 1px solid var(--bordure); }
+.message:first-child { border-top: 0; }
+.message .entete-message { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.message p { margin: 6px 0 4px; font-size: 14px; }
+.message .date { font-size: 12.5px; color: var(--discret); }
+.message.non-lu { background: color-mix(in srgb, var(--accent) 7%, transparent); box-shadow: inset 3px 0 var(--accent); }
+.message.erreur .etiquette { background: color-mix(in srgb, var(--baisse) 16%, transparent); color: var(--baisse); }
+.message.succes .etiquette { background: color-mix(in srgb, var(--hausse) 16%, transparent); color: var(--hausse); }
+
+/* Graphique des composantes */
+.carte.composantes { margin-bottom: 16px; }
+.carte.composantes header { flex-wrap: wrap; }
+.carte.composantes header .discret { font-size: 12.5px; }
+.carte.composantes .graphique { height: 250px; margin: 4px 18px 6px 12px; }
+.carte.composantes .vide { height: 100%; display: grid; place-items: center; }
+.legende-lignes { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 4px 18px 12px; font-size: 13px; }
+.legende-lignes span { display: inline-flex; align-items: center; gap: 6px; }
+.legende-lignes i { width: 14px; height: 3px; border-radius: 2px; }
+.legende-lignes small { color: var(--discret); }
+.bulle.multi { display: grid; gap: 3px; white-space: nowrap; text-align: left; font-weight: 550; z-index: 2; max-width: min(340px, 90vw); white-space: normal; }
+.bulle.multi div { display: flex; align-items: center; gap: 6px; }
+.bulle.multi i { width: 10px; height: 3px; border-radius: 2px; flex: none; }
+
+/* Tableaux (composantes, administration) */
+.defile-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.tableau { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.tableau th { text-align: left; font-size: 12px; font-weight: 650; color: var(--discret); padding: 8px 12px; border-bottom: 1px solid var(--bordure); white-space: nowrap; }
+.tableau td { padding: 9px 12px; border-top: 1px solid var(--bordure); white-space: nowrap; vertical-align: middle; }
+.tableau tbody tr:first-child td { border-top: 0; }
+.tableau .d { text-align: right; }
+.tableau th:first-child, .tableau td:first-child { padding-left: 18px; }
+.tableau th:last-child, .tableau td:last-child { padding-right: 18px; }
+.tableau tr.fermable td { background: color-mix(in srgb, var(--baisse) 11%, transparent); }
+.tableau tr.fermable td:first-child { box-shadow: inset 3px 0 var(--baisse); }
+.tableau tr.debiteur td { background: color-mix(in srgb, var(--ambre) 8%, transparent); }
+.tableau tr.clos td { color: var(--discret); }
+.tableau tr.refus td { background: color-mix(in srgb, var(--baisse) 6%, transparent); }
+.tableau .message-journal { white-space: normal; min-width: 180px; max-width: 360px; }
+.tableau .vide { text-align: center; }
+.journal { max-height: 460px; overflow-y: auto; }
+.etiquette.neutre { background: var(--surface-3); color: var(--discret); }
+.etiquette.danger { background: color-mix(in srgb, var(--baisse) 16%, transparent); color: var(--baisse); }
+.etiquette.avertissement { background: color-mix(in srgb, var(--ambre) 18%, transparent); color: var(--ambre); }
+
+.page-admin .kpis { margin-top: 0; }
+.grille-admin { display: grid; gap: 16px; margin-top: 16px; }
+@media (min-width: 1100px) { .grille-admin { grid-template-columns: 1fr 1.3fr 1fr; align-items: start; } }
+.robot .lib { white-space: normal; }
+.robot .btn { grid-row: span 2; align-self: center; }
+.admin-connexion { min-height: auto; padding-top: 40px; }
+.admin-connexion h1 { display: flex; align-items: center; gap: 10px; }
+.lien-admin { margin-top: 8px; font-size: 14px; color: var(--discret); }

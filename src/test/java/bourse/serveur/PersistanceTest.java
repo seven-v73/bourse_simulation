@@ -1,6 +1,7 @@
 package bourse.serveur;
 
 import bourse.commun.BourseException;
+import bourse.commun.EnregistrementEnAttente;
 import bourse.commun.EtatCompte;
 import bourse.commun.EtatPortefeuille;
 import bourse.commun.PositionInfo;
@@ -60,6 +61,53 @@ class PersistanceTest {
             marche.arreter();
             UnicastRemoteObject.unexportObject(banque, true);
             UnicastRemoteObject.unexportObject(marche, true);
+        }
+    }
+
+    @Test
+    @DisplayName("Gestion différenciée, ordres à terme, messages, comptes clos et règles survivent au redémarrage")
+    void gestionConservee() throws Exception {
+        long engagement;
+        try (Serveur s = new Serveur()) {
+            Reglages r = new Reglages();
+            s.base.restaurerParametres(r);
+            r.modifier(new bourse.commun.ParametresGestion(6, 8, 3_000));
+            s.banque.accorderDecouvertMaximum(1_000);
+            s.banque.ouvrirCompte("alice", "Alice", "secret", 10_000);
+            s.banque.ouvrirCompte("bob", "Bob", "secret", 500);
+            s.banque.ouvrirCompte("zoe", "Zoé", "secret", 0);
+            String a = s.banque.connecter("alice", "secret");
+            String b = s.banque.connecter("bob", "secret");
+            s.banque.definirProfil(a, new bourse.commun.ProfilGestion(800, true, 1_000, 4_000, "Principal"));
+            engagement = s.banque.ordreATerme(a, null, "NEXA", Sens.ACHAT, 5).id();
+            s.banque.virer(a, "BanqueTest", "bob", 120, "Cadeau");
+            s.banque.marquerMessagesLus(b);
+            s.banque.virer(a, "BanqueTest", "bob", 30, "Reste");
+            s.banque.cloturer(s.banque.connecter("zoe", "secret"), "secret");
+        }
+        try (Serveur s = new Serveur()) {
+            Reglages r = new Reglages();
+            s.base.restaurerParametres(r);
+            assertEquals(6, r.parametres().joursDecouvertMax());
+            assertEquals(3_000, r.parametres().seuilInactivite(), 1e-9);
+
+            String a = s.banque.connecter("alice", "secret");
+            bourse.commun.ProfilGestion p = s.banque.profil(a);
+            assertEquals(800, p.decouvertAutorise(), 1e-9);
+            assertTrue(p.virementAutomatique());
+            assertEquals(4_000, p.montantCible(), 1e-9);
+            EtatCompte e = s.banque.consulterCompte(a);
+            assertEquals(1, e.engagements().size());
+            assertEquals(engagement, e.engagements().get(0).id());
+
+            String b = s.banque.connecter("bob", "secret");
+            List<bourse.commun.MessageClient> m = s.banque.messages(b);
+            assertEquals(2, m.size());
+            assertEquals(1, m.stream().filter(x -> !x.lu()).count(), "l'état « lu » est conservé");
+
+            assertThrows(BourseException.class, () -> s.banque.connecter("zoe", "secret"));
+            assertTrue(s.banque.resumes().stream().anyMatch(c -> c.identifiant().equals("zoe") && c.clos()));
+            assertThrows(BourseException.class, () -> s.banque.inscrire("zoe", "Autre", "mot-de-passe-2"));
         }
     }
 
@@ -210,6 +258,93 @@ class PersistanceTest {
                 assertTrue(rs.next());
                 assertEquals(new java.math.BigDecimal("1234.56"), rs.getBigDecimal(1));
             }
+        }
+    }
+
+    @Test
+    @DisplayName("Une écriture refusée par la base n'est pas confirmée, puis est rattrapée sans perte ni doublon")
+    void ecritureRefusee() throws Exception {
+        String url = "jdbc:h2:" + dossier.toAbsolutePath().resolve("cotalis") + ";AUTO_SERVER=TRUE";
+        EtatCompte avant;
+        int operations;
+        try (Serveur s = new Serveur();
+             Connection autre = DriverManager.getConnection(url, "sa", "");
+             Statement st = autre.createStatement()) {
+            Client c = s.banque.ouvrirCompte("kim", "Kim", "secret", 10_000);
+            String j = s.banque.connecter("kim", "secret");
+
+            // Panne : la table de l'historique disparaît, toute écriture du compte échoue.
+            st.execute("ALTER TABLE operation_compte RENAME TO operation_compte_cachee");
+            assertThrows(EnregistrementEnAttente.class, () -> s.banque.acheter(j, null, "NEXA", 5));
+            assertThrows(EnregistrementEnAttente.class, () -> s.banque.deposer(j, 100));
+            assertEquals(new java.math.BigDecimal("10000.00"), liquiditesEnBase(st, "kim"),
+                    "rien n'est validé tant que la base refuse l'écriture");
+            assertEquals(0, compter(st, "SELECT COUNT(*) FROM ordre"));
+
+            // La base revient : le pas de cotation suivant réécrit le compte.
+            st.execute("ALTER TABLE operation_compte_cachee RENAME TO operation_compte");
+            s.marche.pasDeCotation();
+            c.attendreEnregistrement();
+
+            synchronized (c) {
+                avant = c.etat(s.marche, "BanqueTest");
+                operations = c.historique().size();
+            }
+            assertEquals(3, operations, "dépôt initial, achat, dépôt");
+            assertEquals(Centimes.decimal(Centimes.de(avant.liquidites())), liquiditesEnBase(st, "kim"));
+            assertEquals(3, compter(st, "SELECT COUNT(*) FROM operation_compte"), "aucune opération perdue ni doublée");
+            assertEquals(1, compter(st, "SELECT COUNT(*) FROM ordre"), "l'ordre exécuté est journalisé une fois");
+
+            // Une opération normale ensuite n'écrit que la nouveauté.
+            s.banque.retirer(j, 50);
+            assertEquals(4, compter(st, "SELECT COUNT(*) FROM operation_compte"));
+            synchronized (c) {
+                avant = c.etat(s.marche, "BanqueTest");
+                operations = c.historique().size();
+            }
+        }
+        try (Serveur s = new Serveur()) {
+            String j = s.banque.connecter("kim", "secret");
+            EtatCompte apres = s.banque.consulterCompte(j);
+            assertEquals(avant.liquidites(), apres.liquidites(), 1e-9);
+            assertEquals(5, apres.portefeuilles().get(0).positions().get(0).quantite());
+            assertEquals(operations, s.banque.historique(j).size());
+        }
+    }
+
+    @Test
+    @DisplayName("Un compte dont la création en base a échoué est créé à l'écriture suivante")
+    void inscriptionRattrapee() throws Exception {
+        String url = "jdbc:h2:" + dossier.toAbsolutePath().resolve("cotalis") + ";AUTO_SERVER=TRUE";
+        try (Serveur s = new Serveur();
+             Connection autre = DriverManager.getConnection(url, "sa", "");
+             Statement st = autre.createStatement()) {
+            st.execute("ALTER TABLE compte RENAME TO compte_cache");
+            assertThrows(EnregistrementEnAttente.class, () -> s.banque.inscrire("lea", "Léa", "secret-lea"));
+            st.execute("ALTER TABLE compte_cache RENAME TO compte");
+            s.marche.pasDeCotation();
+            String j = s.banque.connecter("lea", "secret-lea"); // le compte existe en mémoire
+            s.banque.deposer(j, 1); // attend aussi la réécriture lancée par le pas de cotation
+        }
+        try (Serveur s = new Serveur()) {
+            assertEquals(1, s.clients);
+            String j = s.banque.connecter("lea", "secret-lea");
+            assertEquals(Banque.DEPOT_BIENVENUE + 1, s.banque.consulterCompte(j).liquidites(), 1e-9);
+            assertEquals(2, s.banque.historique(j).size());
+        }
+    }
+
+    private static java.math.BigDecimal liquiditesEnBase(Statement st, String identifiant) throws Exception {
+        try (ResultSet rs = st.executeQuery("SELECT liquidites FROM compte WHERE identifiant = '" + identifiant + "'")) {
+            assertTrue(rs.next());
+            return rs.getBigDecimal(1);
+        }
+    }
+
+    private static long compter(Statement st, String requete) throws Exception {
+        try (ResultSet rs = st.executeQuery(requete)) {
+            rs.next();
+            return rs.getLong(1);
         }
     }
 

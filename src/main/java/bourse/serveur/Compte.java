@@ -1,6 +1,12 @@
 package bourse.serveur;
 
 import bourse.commun.BourseException;
+import bourse.commun.DateSimulee;
+import bourse.commun.EngagementTerme;
+import bourse.commun.MessageClient;
+import bourse.commun.NatureMessage;
+import bourse.commun.ProfilGestion;
+import bourse.commun.EnregistrementEnAttente;
 import bourse.commun.EtatCompte;
 import bourse.commun.EtatPortefeuille;
 import bourse.commun.Evolution;
@@ -9,10 +15,12 @@ import bourse.commun.Operation;
 import bourse.commun.OrdreEnAttente;
 
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Future;
 
 /**
  * Compte titres : liquidités (en centimes), portefeuilles, historique, ordres
@@ -34,6 +42,35 @@ public class Compte {
     /** Mot de passe (null : compte sans accès direct, ou gros porteur d'une ancienne version). */
     private MotDePasse.Empreinte acces;
 
+    // Gestion différenciée (montants en centimes).
+    private long decouvert;
+    private boolean virementAuto;
+    private long seuilBas = 1_000_00;
+    private long cible = 5_000_00;
+    private String portefeuilleSource = PORTEFEUILLE_PRINCIPAL;
+
+    /** Ordres à terme exécutés, à régler en fin de mois. */
+    private final List<EngagementTerme> engagements = new ArrayList<>();
+
+    /** Messagerie : messages de la banque, du plus ancien au plus récent. */
+    private final List<MessageClient> messages = new ArrayList<>();
+    private long numeroMessage;
+    private long messagesLusJusqua;
+    /** Plus grand numéro de message validé en base (fixé par le fil d'écriture). */
+    volatile long messagesEnregistres;
+    static final int MESSAGES_MAX = 200;
+
+    /** Suivi par la banque, en pas de cotation : solde négatif depuis (-1 : créditeur), dernière opération. */
+    private long negatifDepuis = -1;
+    private long pasDerniereOperation = -1;
+    private int tailleHistoriqueVue = -1;
+    private boolean alerteDecouvertEnvoyee;
+    private boolean alerteInactiviteEnvoyee;
+
+    /** Clôture (null : compte ouvert). */
+    private LocalDateTime clotureLe;
+    private String motifCloture;
+
     private final long[] evolutionInstants = new long[EVOLUTION_MAX];
     private final double[] evolutionValeurs = new double[EVOLUTION_MAX];
     private int evolutionTaille;
@@ -41,10 +78,19 @@ public class Compte {
 
     /** Base de données qui suit ce compte (null : compte en mémoire seulement). */
     private Persistance persistance;
-    /** Identifiant de la ligne en base, attribué par le fil d'écriture. */
+    /** Identifiant de la ligne en base (0 : pas encore créée), fixé par le fil d'écriture après validation. */
     volatile long idBase;
-    /** Nombre d'opérations de l'historique déjà transmises à la base. */
-    private int operationsEnregistrees;
+    /** Ligne à créer en base pour un nouveau compte (null : compte relu en base). */
+    private Inscription inscription;
+    /** Nombre d'opérations de l'historique validées en base (fixé par le fil d'écriture après validation). */
+    volatile int operationsEnregistrees;
+    /** Ordres exécutés pas encore journalisés en base, dans l'ordre de leurs numéros. */
+    private final List<ExecutionAJournaliser> executionsAJournaliser = new ArrayList<>();
+    private long numeroExecution;
+    /** Numéro de la dernière exécution journalisée en base (fixé par le fil d'écriture après validation). */
+    volatile long executionsJournalisees;
+    /** Dernière écriture demandée : comme elle contient tout l'état du compte, c'est elle qu'on attend. */
+    private volatile Future<?> derniereEcriture;
 
     public Compte(String titulaire) {
         this.titulaire = titulaire;
@@ -65,12 +111,33 @@ public class Compte {
         historique.add(new Operation(LocalDateTime.now(), libelle, Centimes.euros(centimes)));
     }
 
+    /** Débit dans la limite du disponible (liquidités, découvert autorisé, achats à terme déduits). */
     void debiter(long centimes, String libelle) throws BourseException {
-        if (centimes > liquidites) {
-            throw new BourseException(String.format("Solde insuffisant (%.2f € disponibles).", Centimes.euros(liquidites)));
+        if (centimes > disponible()) {
+            throw new BourseException(String.format("Solde insuffisant (%.2f € disponibles%s).",
+                    Centimes.euros(Math.max(0, disponible())), decouvert > 0 ? ", découvert compris" : ""));
         }
+        debiterForce(centimes, libelle);
+    }
+
+    /** Débit sans contrôle (règlement à terme, clôture) : le solde peut devenir négatif. */
+    void debiterForce(long centimes, String libelle) {
         liquidites -= centimes;
         historique.add(new Operation(LocalDateTime.now(), libelle, -Centimes.euros(centimes)));
+    }
+
+    /** Montant utilisable, en centimes : liquidités + découvert autorisé − achats à terme non réglés. */
+    long disponible() {
+        return liquidites + decouvert + Math.min(0, soldeEngagements());
+    }
+
+    /** Somme des règlements à terme à venir, en centimes (négative si les achats l'emportent). */
+    long soldeEngagements() {
+        long s = 0;
+        for (EngagementTerme e : engagements) {
+            s += Centimes.de(e.montant());
+        }
+        return s;
     }
 
     /** Opération sans mouvement d'argent (ordre annulé...), pour garder une trace dans l'historique. */
@@ -126,9 +193,7 @@ public class Compte {
      */
     void definirMotDePasse(String motDePasse) {
         acces = MotDePasse.creer(motDePasse);
-        if (persistance != null) {
-            persistance.accesModifie(this);
-        }
+        enregistrer();
     }
 
     /** Après une connexion réussie : renforce l'empreinte si elle date d'un réglage plus faible. */
@@ -173,6 +238,182 @@ public class Compte {
         return !ordres.isEmpty();
     }
 
+    // ------------------------------------------------------------------ gestion différenciée
+
+    ProfilGestion profil() {
+        return new ProfilGestion(Centimes.euros(decouvert), virementAuto, Centimes.euros(seuilBas),
+                Centimes.euros(cible), portefeuilleSource);
+    }
+
+    /** Applique un profil déjà validé par la banque. */
+    void definirProfil(long decouvertCentimes, boolean auto, long seuil, long montantCible, String source) {
+        decouvert = decouvertCentimes;
+        virementAuto = auto;
+        seuilBas = seuil;
+        cible = montantCible;
+        portefeuilleSource = source;
+    }
+
+    long decouvert() {
+        return decouvert;
+    }
+
+    boolean virementAutomatiqueNecessaire() {
+        return virementAuto && liquidites < seuilBas;
+    }
+
+    long cibleVirement() {
+        return cible;
+    }
+
+    String portefeuilleSource() {
+        return portefeuilleSource;
+    }
+
+    Map<String, Portefeuille> portefeuilles() {
+        return java.util.Collections.unmodifiableMap(portefeuilles);
+    }
+
+    /** Vrai si aucun titre n'est détenu, dans aucun portefeuille. */
+    boolean sansTitres() {
+        return portefeuilles.values().stream().allMatch(p -> p.positions().isEmpty());
+    }
+
+    // ------------------------------------------------------------------ ordres à terme
+
+    List<EngagementTerme> engagements() {
+        return List.copyOf(engagements);
+    }
+
+    void ajouterEngagement(EngagementTerme e) {
+        engagements.add(e);
+    }
+
+    /** Retire et rend les engagements dont l'échéance est atteinte (mois donné ou antérieur). */
+    List<EngagementTerme> retirerEngagementsEchus(YearMonth mois) {
+        List<EngagementTerme> echus = new ArrayList<>();
+        engagements.removeIf(e -> {
+            if (!YearMonth.parse(e.echeance()).isAfter(mois)) {
+                echus.add(e);
+                return true;
+            }
+            return false;
+        });
+        return echus;
+    }
+
+    // ------------------------------------------------------------------ messagerie
+
+    /** Ajoute un message à la messagerie et le rend (pour le pousser aux postes connectés). */
+    MessageClient ajouterMessage(NatureMessage nature, String titre, String texte, DateSimulee date) {
+        MessageClient m = new MessageClient(++numeroMessage, LocalDateTime.now().withNano(0),
+                date == null ? "" : date.libelle(), nature, titre, texte, false);
+        messages.add(m);
+        if (messages.size() > MESSAGES_MAX) {
+            messages.remove(0);
+        }
+        return m;
+    }
+
+    /** Messages, les plus récents d'abord. */
+    List<MessageClient> messages() {
+        List<MessageClient> res = new ArrayList<>(messages.size());
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            MessageClient m = messages.get(i);
+            res.add(m.avecLu(m.id() <= messagesLusJusqua));
+        }
+        return res;
+    }
+
+    int messagesNonLus() {
+        int n = 0;
+        for (MessageClient m : messages) {
+            if (m.id() > messagesLusJusqua) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    void marquerMessagesLus() {
+        messagesLusJusqua = numeroMessage;
+    }
+
+    // ------------------------------------------------------------------ suivi par la banque
+
+    /**
+     * Suivi à chaque pas : date de la dernière opération et début du solde négatif.
+     *
+     * @return vrai si l'état suivi a changé (à enregistrer)
+     */
+    boolean suivre(long pas) {
+        boolean change = false;
+        if (tailleHistoriqueVue != historique.size()) {
+            tailleHistoriqueVue = historique.size();
+            if (pasDerniereOperation != pas) {
+                pasDerniereOperation = pas;
+                alerteInactiviteEnvoyee = false;
+                change = true;
+            }
+        }
+        if (liquidites < 0) {
+            if (negatifDepuis < 0) {
+                negatifDepuis = pas;
+                change = true;
+            }
+        } else if (negatifDepuis >= 0) {
+            negatifDepuis = -1;
+            alerteDecouvertEnvoyee = false;
+            change = true;
+        }
+        return change;
+    }
+
+    /** Jours de bourse depuis lesquels le solde est négatif (-1 : créditeur). */
+    long joursDebiteur(long pas) {
+        return negatifDepuis < 0 ? -1 : Math.max(0, pas - negatifDepuis);
+    }
+
+    long joursInactivite(long pas) {
+        return pasDerniereOperation < 0 ? 0 : Math.max(0, pas - pasDerniereOperation);
+    }
+
+    boolean alerteDecouvertEnvoyee() {
+        return alerteDecouvertEnvoyee;
+    }
+
+    void alerteDecouvertEnvoyee(boolean oui) {
+        alerteDecouvertEnvoyee = oui;
+    }
+
+    boolean alerteInactiviteEnvoyee() {
+        return alerteInactiviteEnvoyee;
+    }
+
+    void alerteInactiviteEnvoyee(boolean oui) {
+        alerteInactiviteEnvoyee = oui;
+    }
+
+    // ------------------------------------------------------------------ clôture
+
+    void clore(String motif) {
+        clotureLe = LocalDateTime.now().withNano(0);
+        motifCloture = motif;
+        ordres.clear();
+    }
+
+    boolean clos() {
+        return clotureLe != null;
+    }
+
+    LocalDateTime clotureLe() {
+        return clotureLe;
+    }
+
+    String motifCloture() {
+        return motifCloture;
+    }
+
     // ------------------------------------------------------------------ évolution de la valeur
 
     void echantillonner(long instant, double valeur) {
@@ -199,38 +440,104 @@ public class Compte {
     record Ligne(String portefeuille, String code, long quantite, double prixRevient) {
     }
 
-    /** Copie de l'état du compte, prise sous verrou et écrite plus tard par le fil d'écriture. */
-    record Instantane(long liquidites, List<String> portefeuilles, List<Ligne> lignes, List<Operation> nouvelles,
-                      List<OrdreEnAttente> ordres) {
+    /** Ligne à créer dans la table des comptes, à la première écriture d'un nouveau compte. */
+    record Inscription(String nature, String etablissement, String identifiant) {
+    }
+
+    /** Un ordre exécuté à journaliser, avec son numéro dans le compte et son heure. */
+    record ExecutionAJournaliser(long numero, LocalDateTime date, ExecutionOrdre execution) {
     }
 
     /**
-     * @param dejaEnregistre vrai pour un compte relu en base (son historique y est déjà),
-     *                       faux pour un nouveau compte (tout son historique est à écrire)
+     * Copie de l'état du compte, prise sous verrou et écrite plus tard par le fil d'écriture.
+     * Elle contient tout ce qui n'est pas encore validé en base : si une écriture échoue,
+     * la suivante rattrape les opérations et exécutions manquantes.
+     *
+     * @param debutOperations rang, dans l'historique, de la première opération de {@code nouvelles}
      */
-    void suiviPar(Persistance p, boolean dejaEnregistre) {
+    record Instantane(String titulaire, Inscription inscription, MotDePasse.Empreinte acces, long liquidites,
+                      List<String> portefeuilles, List<Ligne> lignes, int debutOperations, List<Operation> nouvelles,
+                      List<OrdreEnAttente> ordres, List<ExecutionAJournaliser> executions, Gestion gestion,
+                      List<EngagementTerme> engagements, List<MessageClient> nouveauxMessages) {
+    }
+
+    /** Champs de gestion et de suivi enregistrés dans la ligne du compte. */
+    record Gestion(long decouvert, boolean virementAuto, long seuilBas, long cible, String portefeuilleSource,
+                   long negatifDepuis, long pasDerniereOperation, boolean alerteDecouvert, boolean alerteInactivite,
+                   long messagesLus, LocalDateTime clotureLe, String motifCloture) {
+    }
+
+    Gestion gestion() {
+        return new Gestion(decouvert, virementAuto, seuilBas, cible, portefeuilleSource, negatifDepuis,
+                pasDerniereOperation, alerteDecouvertEnvoyee, alerteInactiviteEnvoyee, messagesLusJusqua, clotureLe,
+                motifCloture);
+    }
+
+    /** Rechargement des champs de gestion depuis la base. */
+    void restaurerGestion(Gestion g) {
+        decouvert = g.decouvert();
+        virementAuto = g.virementAuto();
+        seuilBas = g.seuilBas();
+        cible = g.cible();
+        portefeuilleSource = g.portefeuilleSource() == null ? PORTEFEUILLE_PRINCIPAL : g.portefeuilleSource();
+        negatifDepuis = g.negatifDepuis();
+        pasDerniereOperation = g.pasDerniereOperation();
+        alerteDecouvertEnvoyee = g.alerteDecouvert();
+        alerteInactiviteEnvoyee = g.alerteInactivite();
+        messagesLusJusqua = g.messagesLus();
+        clotureLe = g.clotureLe();
+        motifCloture = g.motifCloture();
+        tailleHistoriqueVue = historique.size();
+    }
+
+    void restaurerEngagement(EngagementTerme e) {
+        engagements.add(e);
+    }
+
+    void restaurerMessage(MessageClient m) {
+        messages.add(m);
+        numeroMessage = Math.max(numeroMessage, m.id());
+        messagesEnregistres = Math.max(messagesEnregistres, m.id());
+        if (messages.size() > MESSAGES_MAX) {
+            messages.remove(0);
+        }
+    }
+
+    /**
+     * @param nouvelle ligne à créer en base pour un nouveau compte (tout son historique est
+     *                 à écrire), null pour un compte relu en base (son historique y est déjà)
+     */
+    void suiviPar(Persistance p, Inscription nouvelle) {
         persistance = p;
-        operationsEnregistrees = dejaEnregistre ? historique.size() : 0;
+        inscription = nouvelle;
+        operationsEnregistrees = nouvelle == null ? historique.size() : 0;
     }
 
     /** Signale la fin d'une opération : la base enregistre le nouvel état (appel sous verrou). */
     void enregistrer() {
         if (persistance != null) {
-            persistance.compteModifie(this);
+            derniereEcriture = persistance.compteModifie(this);
         }
     }
 
-    void enregistrerOrdre(ExecutionOrdre e) {
+    /** Comme {@link #enregistrer()}, en journalisant aussi l'ordre exécuté (même transaction). */
+    void enregistrer(ExecutionOrdre e) {
         if (persistance != null) {
-            persistance.ordreExecute(this, e);
+            executionsAJournaliser.add(new ExecutionAJournaliser(++numeroExecution, LocalDateTime.now(), e));
         }
+        enregistrer();
     }
 
-    /** Attend que les écritures demandées soient sur disque (à appeler hors du verrou du compte). */
-    void attendreEnregistrement() {
+    /**
+     * Attend que l'état du compte soit validé en base (à appeler hors du verrou du compte).
+     *
+     * @throws EnregistrementEnAttente si la base a refusé l'écriture ou tarde trop : l'opération
+     *                                 est appliquée mais pas confirmée, et sera réécrite
+     */
+    void attendreEnregistrement() throws EnregistrementEnAttente {
         Persistance p = persistance;
         if (p != null) {
-            p.synchroniser();
+            p.attendre(derniereEcriture);
         }
     }
 
@@ -238,9 +545,15 @@ public class Compte {
         List<Ligne> lignes = new ArrayList<>();
         portefeuilles.forEach((nom, p) -> p.positions().forEach((code, pos) ->
                 lignes.add(new Ligne(nom, code, pos.quantite, pos.prixRevient))));
-        List<Operation> nouvelles = List.copyOf(historique.subList(operationsEnregistrees, historique.size()));
-        operationsEnregistrees = historique.size();
-        return new Instantane(liquidites, List.copyOf(portefeuilles.keySet()), lignes, nouvelles, List.copyOf(ordres));
+        int debut = Math.min(operationsEnregistrees, historique.size());
+        List<Operation> nouvelles = List.copyOf(historique.subList(debut, historique.size()));
+        long journalisees = executionsJournalisees;
+        executionsAJournaliser.removeIf(x -> x.numero() <= journalisees);
+        long messagesValides = messagesEnregistres;
+        List<MessageClient> nouveauxMessages = messages.stream().filter(m -> m.id() > messagesValides).toList();
+        return new Instantane(titulaire, inscription, acces, liquidites, List.copyOf(portefeuilles.keySet()), lignes,
+                debut, nouvelles, List.copyOf(ordres), List.copyOf(executionsAJournaliser), gestion(),
+                List.copyOf(engagements), nouveauxMessages);
     }
 
     /** Rechargement depuis la base : aucune de ces méthodes ne déclenche d'écriture. */
@@ -263,6 +576,9 @@ public class Compte {
         for (Portefeuille p : portefeuilles.values()) {
             etats.add(p.etat(marche));
         }
-        return new EtatCompte(titulaire, etablissement, Centimes.euros(liquidites), etats, List.copyOf(ordres));
+        long pas = marche.pas();
+        return new EtatCompte(titulaire, etablissement, Centimes.euros(liquidites), etats, List.copyOf(ordres),
+                Centimes.euros(decouvert), List.copyOf(engagements), profil(), messagesNonLus(), joursDebiteur(pas),
+                marche.calendrier());
     }
 }

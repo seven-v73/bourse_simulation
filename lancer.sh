@@ -7,6 +7,7 @@
 #                                      le réseau local, ou en démarre un sur cette machine
 #    ./lancer.sh --distant HÔTE [PORT] lanceur graphique relié à un serveur précis
 #    ./lancer.sh serveur [PORT] [HÔTE|auto] [PÉRIODE_MS] [PORT_WEB]   serveur seul
+#    ./lancer.sh local [DURÉE_S] [PÉRIODE_MS] [CLIENTS]   simulation locale multi-activités (console)
 #    ./lancer.sh reinitialiser         efface la base de données (donnees/)
 #    ./lancer.sh paquet                application autonome, Java inclus (dist/)
 #

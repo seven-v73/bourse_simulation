@@ -66,6 +66,11 @@ class RmiFiltreTest {
                     etat.set(e);
                     recu.countDown();
                 }
+
+                @Override
+                public void messageRecu(bourse.commun.MessageClient m) {
+                    // pas utilisé ici
+                }
             };
             b.abonner(jeton, (ObservateurCompte) UnicastRemoteObject.exportObject(observateur, 0));
             assertTrue(recu.await(5, TimeUnit.SECONDS), "rappel reçu malgré le filtre");

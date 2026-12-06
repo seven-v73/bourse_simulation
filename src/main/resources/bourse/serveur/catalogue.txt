@@ -1,0 +1,30 @@
+# Catalogue des titres cotés par Cotalis (sociétés et émetteurs fictifs).
+#
+# Une ligne par titre :  catégorie ; code ; libellé ; nom=valeur ; ...
+#   action      cours, volatilite (par pas), liquidite (volume absorbable)
+#   obligation  nominal, coupon (taux annuel), maturite (ans), taux (rendement de référence), liquidite
+#   matiere     cours, volatilite, liquidite, unite
+#
+# fonction=... : fonction paramétrique de la valeur sur le marché international, appliquée
+# à chaque jour de bourse par le gestionnaire de valeur du titre (une activité par titre) :
+#   aleatoire(derive, volatilite)                  marche aléatoire log-normale
+#   cycle(amplitude, periode, derive, volatilite)  tendance modulée par un cycle de « periode » jours
+#   retour(niveau, vitesse, volatilite)            retour à la moyenne (taux des obligations)
+#
+# Pour coter un autre titre, ajoutez une ligne ; pour remplacer ce catalogue sans
+# reconstruire l'application, copiez ce fichier dans le dossier des données (donnees/).
+
+action     ; NEXA ; Nexa Technologies         ; cours=132.40 ; volatilite=0.006 ; liquidite=150000 ; fonction=aleatoire(0.0002, 0.0018)
+action     ; BORE ; Énergies Boréales         ; cours=41.80  ; volatilite=0.005 ; liquidite=400000 ; fonction=cycle(0.04, 180, 0.0001, 0.0015)
+action     ; DELT ; Delta Aéronautique        ; cours=86.10  ; volatilite=0.007 ; liquidite=120000 ; fonction=aleatoire(0.0001, 0.0021)
+action     ; AGRO ; Agro Vallée               ; cours=27.35  ; volatilite=0.004 ; liquidite=300000 ; fonction=cycle(0.06, 252, 0, 0.0012)
+action     ; LUME ; Laboratoires Lumen        ; cours=64.90  ; volatilite=0.008 ; liquidite=100000 ; fonction=aleatoire(0.0003, 0.0024)
+action     ; ORIO ; Moteurs Orion             ; cours=18.20  ; volatilite=0.010 ; liquidite=250000 ; fonction=aleatoire(-0.0001, 0.0030)
+
+obligation ; ET10 ; Emprunt d'État 10 ans 2,75 %       ; nominal=1000 ; coupon=0.0275 ; maturite=10 ; taux=0.030 ; liquidite=40000 ; fonction=retour(0.030, 0.02, 0.00012)
+obligation ; ET30 ; Emprunt d'État 30 ans 3,25 %       ; nominal=1000 ; coupon=0.0325 ; maturite=30 ; taux=0.034 ; liquidite=25000 ; fonction=retour(0.034, 0.02, 0.00012)
+obligation ; NEX5 ; Nexa Technologies 5 ans 4 %        ; nominal=1000 ; coupon=0.0400 ; maturite=5  ; taux=0.042 ; liquidite=10000 ; fonction=retour(0.042, 0.03, 0.00020)
+obligation ; ORI7 ; Moteurs Orion 7 ans 6,5 %          ; nominal=1000 ; coupon=0.0650 ; maturite=7  ; taux=0.070 ; liquidite=6000  ; fonction=retour(0.070, 0.03, 0.00030)
+
+matiere    ; OR   ; Or                        ; cours=2350   ; volatilite=0.004 ; liquidite=30000  ; unite=once   ; fonction=cycle(0.03, 120, 0.0001, 0.0012)
+matiere    ; BRNT ; Pétrole Brent             ; cours=78.50  ; volatilite=0.009 ; liquidite=200000 ; unite=baril  ; fonction=cycle(0.08, 90, 0, 0.0025)

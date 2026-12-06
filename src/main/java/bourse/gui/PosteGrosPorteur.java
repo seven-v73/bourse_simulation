@@ -9,7 +9,9 @@ import bourse.commun.InfoTitre;
 import bourse.commun.ObservateurCours;
 import bourse.commun.PositionInfo;
 import bourse.commun.Sens;
+import bourse.commun.InfoStrategie;
 import bourse.porteur.GrosPorteur;
+import bourse.porteur.strategie.Strategies;
 
 import javax.swing.BorderFactory;
 import javax.swing.DefaultComboBoxModel;
@@ -56,8 +58,9 @@ import static bourse.gui.ModeleTable.flash;
 
 /**
  * Poste d'un gros porteur, affiché dans l'écran « Gros porteur » : accès direct au
- * marché, ordres massifs manuels ou stratégie automatique d'accumulation / distribution
- * qui fait bouger les cours.
+ * marché, ordres massifs manuels ou stratégie automatique (cycle classique
+ * d'accumulation / distribution, ou une stratégie du registre {@link Strategies}) qui
+ * fait bouger les cours.
  */
 final class PosteGrosPorteur extends JPanel {
 
@@ -92,6 +95,12 @@ final class PosteGrosPorteur extends JPanel {
     private final Interrupteur automatique = new Interrupteur("Stratégie automatique");
     private final PastilleStatut statut = new PastilleStatut();
     private final JButton quitter = Ui.boutonSecondaire("Quitter le marché", "sortie");
+    /** Stratégies proposées : le cycle classique (null) puis celles du registre. */
+    private static final InfoStrategie CYCLE_CLASSIQUE = new InfoStrategie("Cycle classique",
+            "Accumulation progressive d'un titre en tranches, conservation, puis distribution.");
+    private final DefaultComboBoxModel<InfoStrategie> strategies = new DefaultComboBoxModel<>();
+    private final JComboBox<InfoStrategie> choixStrategie = new JComboBox<>(strategies);
+    private final JLabel descriptionStrategie = Ui.paragraphe(" ", 11.5f);
     private final AtomicBoolean strategieActive = new AtomicBoolean();
     private Thread strategie;
 
@@ -230,14 +239,39 @@ final class PosteGrosPorteur extends JPanel {
         c.insets = new Insets(0, 0, 14, 0);
         s.add(boutons, c);
 
+        strategies.addElement(CYCLE_CLASSIQUE);
+        try {
+            Strategies.liste().forEach(strategies::addElement);
+        } catch (RuntimeException e) {
+            // registre indisponible : seul le cycle classique est proposé
+        }
+        choixStrategie.setRenderer(new javax.swing.DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(JList<?> l, Object v, int i, boolean sel, boolean focus) {
+                return super.getListCellRendererComponent(l, v instanceof InfoStrategie st ? st.nom() : v, i, sel, focus);
+            }
+        });
+        choixStrategie.setToolTipText("Stratégie appliquée quand la stratégie automatique est activée");
+        choixStrategie.addActionListener(e -> majDescriptionStrategie());
+        majDescriptionStrategie();
+
         automatique.surChangement(this::basculerStrategie);
-        JPanel ligneAuto = Ui.transparent(new BorderLayout());
+        JPanel ligneAuto = Ui.transparent(new BorderLayout(12, 0));
         ligneAuto.add(automatique, BorderLayout.WEST);
-        ligneAuto.add(Ui.discret("accumulation → distribution", 11.5f), BorderLayout.EAST);
+        ligneAuto.add(choixStrategie, BorderLayout.CENTER);
+        c.gridy++;
+        c.insets = new Insets(0, 0, 6, 0);
+        s.add(ligneAuto, c);
         c.gridy++;
         c.insets = new Insets(0, 0, 0, 0);
-        s.add(ligneAuto, c);
+        s.add(descriptionStrategie, c);
         return s;
+    }
+
+    private void majDescriptionStrategie() {
+        Object choix = strategies.getSelectedItem();
+        String d = choix instanceof InfoStrategie st ? st.description() : " ";
+        descriptionStrategie.setText(d);
     }
 
     // ------------------------------------------------------------------ mises à jour
@@ -346,14 +380,40 @@ final class PosteGrosPorteur extends JPanel {
             if (strategie != null && strategie.isAlive()) {
                 return; // le cycle en cours reprend simplement
             }
+            InfoStrategie choix = (InfoStrategie) strategies.getSelectedItem();
+            bourse.porteur.strategie.Strategie algorithme;
+            try {
+                algorithme = choix == null || choix == CYCLE_CLASSIQUE ? null : Strategies.creer(choix.nom());
+            } catch (IllegalArgumentException e) {
+                Toast.erreur(this, "Stratégie indisponible", e.getMessage());
+                strategieActive.set(false);
+                automatique.setActif(false);
+                statut.setEtat("Stratégie à l'arrêt", Theme::texteDiscret, false);
+                ecran.strategie(false);
+                return;
+            }
+            choixStrategie.setEnabled(false);
             Thread t = new Thread(() -> {
                 try {
-                    porteur.executerStrategie(this::journaliser, strategieActive::get);
+                    if (algorithme == null) {
+                        porteur.executerStrategie(this::journaliser, strategieActive::get);
+                    } else {
+                        porteur.executerStrategie(algorithme, this::journaliser, strategieActive::get);
+                    }
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
+                } catch (RuntimeException e) {
+                    journaliser(">>> Stratégie interrompue : " + e.getMessage());
                 }
                 SwingUtilities.invokeLater(() -> {
+                    choixStrategie.setEnabled(true);
                     if (!strategieActive.get()) {
+                        statut.setEtat("Stratégie à l'arrêt", Theme::texteDiscret, false);
+                        ecran.strategie(false);
+                    } else {
+                        // arrêt inattendu (erreur) : l'interrupteur revient à l'arrêt
+                        strategieActive.set(false);
+                        automatique.setActif(false);
                         statut.setEtat("Stratégie à l'arrêt", Theme::texteDiscret, false);
                         ecran.strategie(false);
                     }
@@ -362,7 +422,9 @@ final class PosteGrosPorteur extends JPanel {
             t.setDaemon(true);
             t.start();
             strategie = t;
-            Toast.info(this, "Stratégie automatique activée", "Accumulation progressive puis distribution.");
+            String nom = choix == null ? CYCLE_CLASSIQUE.nom() : choix.nom();
+            statut.setEtat("Stratégie active : " + nom, Theme::ambre, true);
+            Toast.info(this, "Stratégie « " + nom + " » activée", choix == null ? "" : choix.description());
         } else {
             strategieActive.set(false);
             statut.setEtat("Arrêt en cours…", Theme::texteDiscret, true);

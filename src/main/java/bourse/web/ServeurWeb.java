@@ -1,7 +1,19 @@
 package bourse.web;
 
+import bourse.commun.AdministrationService;
 import bourse.commun.BourseException;
+import bourse.commun.Composante;
+import bourse.commun.Composantes;
+import bourse.commun.Consultation;
+import bourse.commun.DateSimulee;
+import bourse.commun.EngagementTerme;
 import bourse.commun.EtatCompte;
+import bourse.commun.InfluenceInfo;
+import bourse.commun.InfoRobot;
+import bourse.commun.MessageClient;
+import bourse.commun.ParametresGestion;
+import bourse.commun.ProfilGestion;
+import bourse.commun.ResumeCompte;
 import bourse.commun.EtatPortefeuille;
 import bourse.commun.ExecutionOrdre;
 import bourse.commun.InfoTitre;
@@ -16,6 +28,7 @@ import bourse.commun.TypeOrdre;
 import bourse.commun.PositionInfo;
 import bourse.serveur.Banque;
 import bourse.serveur.Marche;
+import bourse.protocole.TraceRequete;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -70,6 +83,10 @@ public final class ServeurWeb {
     private final java.util.Set<String> appareils = ConcurrentHashMap.newKeySet();
     /** Jeton de session (celui de la banque) → banque qui l'a délivré. */
     private final Map<String, Banque> sessions = new ConcurrentHashMap<>();
+    /** Administration (null : routes d'administration indisponibles). */
+    private volatile AdministrationService administration;
+    /** Essais de mots de passe administrateur, par adresse IP de l'appareil. */
+    private final Freins freinsAdmin = new Freins();
 
     private ServeurWeb(int port, Marche marche, List<Banque> banques) throws IOException {
         this.marche = marche;
@@ -141,6 +158,15 @@ public final class ServeurWeb {
 
     public int port() {
         return http.getAddress().getPort();
+    }
+
+    /**
+     * Donne l'administration à l'interface web (routes {@code /api/admin/...}). Sans
+     * cet appel, ces routes répondent 503. Les sessions administrateur sont celles de
+     * l'administration, distinctes des sessions des clients.
+     */
+    public void utiliserAdministration(AdministrationService admin) {
+        administration = admin;
     }
 
     public void arreter() {
@@ -251,14 +277,18 @@ public final class ServeurWeb {
                 List<Object> liste = new ArrayList<>();
                 for (Banque b : banques.values()) {
                     liste.add(Json.objet("nom", b.getNom(), "conditions", b.conditions(),
-                            "taux", b.getTauxCourtage(), "minimum", b.getFraisMinimum()));
+                            "taux", b.getTauxCourtage(), "minimum", b.getFraisMinimum(),
+                            "decouvertMaximum", b.decouvertMaximum()));
                 }
-                return Json.objet("nom", "Cotalis", "banques", liste, "depotBienvenue", Banque.DEPOT_BIENVENUE);
+                return Json.objet("nom", "Cotalis", "banques", liste, "depotBienvenue", Banque.DEPOT_BIENVENUE,
+                        "date", date(marche.calendrier()), "administration", administration != null);
             }
             case "GET /titres":
                 return titres(marche.listerTitres());
             case "GET /historiques":
                 return marche.historiques();
+            case "GET /calendrier":
+                return date(marche.calendrier());
             case "POST /connexion": {
                 Banque b = banque(p.get("banque"));
                 return session(b, b.connecterDepuis(p.get("identifiant"), p.get("motDePasse"), adresse(ex)));
@@ -269,6 +299,9 @@ public final class ServeurWeb {
             }
             default:
                 break;
+        }
+        if (route.startsWith("GET /admin/") || route.startsWith("POST /admin/")) {
+            return traiterAdmin(route, p, ex);
         }
         // Routes réservées aux clients connectés.
         String jeton = jeton(ex, p);
@@ -296,16 +329,17 @@ public final class ServeurWeb {
             case "GET /historique": {
                 List<Operation> ops = new ArrayList<>(b.historique(jeton));
                 Collections.reverse(ops);
-                List<Object> res = new ArrayList<>();
-                for (Operation o : ops) {
-                    res.add(Json.objet("date", o.date().toString(), "libelle", o.libelle(), "montant", o.montant()));
-                }
-                return res;
+                return operations(ops);
             }
             case "POST /ordre": {
                 long quantite = entier(p.get("quantite"));
                 String pf = p.getOrDefault("portefeuille", "");
                 String type = p.getOrDefault("type", "MARCHE").toUpperCase();
+                if (type.equals("TERME")) {
+                    Sens sens = "VENTE".equalsIgnoreCase(p.get("sens")) ? Sens.VENTE : Sens.ACHAT;
+                    EngagementTerme e = b.ordreATerme(jeton, pf, p.get("code"), sens, quantite);
+                    return Json.objet("aTerme", true, "engagement", engagement(e));
+                }
                 if (!type.equals("MARCHE")) {
                     TypeOrdre t;
                     try {
@@ -344,8 +378,159 @@ public final class ServeurWeb {
             case "POST /portefeuille":
                 b.creerPortefeuille(jeton, p.getOrDefault("nom", "").trim());
                 return compte(b.consulterCompte(jeton));
+            case "GET /consultation": {
+                Consultation c = b.consulter(jeton);
+                return Json.objet("compte", compte(c.etat()), "operations", operations(c.dernieresOperations()));
+            }
+            case "GET /banques":
+                return Json.objet("banques", b.banques(), "banque", b.getNom());
+            case "POST /virement":
+                b.virer(jeton, texte(p.get("banque"), 40), texte(p.get("identifiant"), 64), montant(p.get("montant")),
+                        texte(p.get("motif"), 80));
+                return compte(b.consulterCompte(jeton));
+            case "POST /cloture":
+                b.cloturer(jeton, p.getOrDefault("motDePasse", ""));
+                sessions.remove(jeton);
+                return Json.objet("ok", true);
+            case "GET /profil":
+                return Json.objet("profil", profil(b.profil(jeton)), "decouvertMaximum", b.decouvertMaximum());
+            case "POST /profil": {
+                ProfilGestion actuel = b.profil(jeton);
+                ProfilGestion nouveau = new ProfilGestion(
+                        p.containsKey("decouvertAutorise") ? montant(p.get("decouvertAutorise")) : actuel.decouvertAutorise(),
+                        p.containsKey("virementAutomatique") ? vrai(p.get("virementAutomatique")) : actuel.virementAutomatique(),
+                        p.containsKey("seuilBas") ? montant(p.get("seuilBas")) : actuel.seuilBas(),
+                        p.containsKey("montantCible") ? montant(p.get("montantCible")) : actuel.montantCible(),
+                        p.containsKey("portefeuilleSource") ? texte(p.get("portefeuilleSource"), 64) : actuel.portefeuilleSource());
+                b.definirProfil(jeton, nouveau);
+                return compte(b.consulterCompte(jeton));
+            }
+            case "GET /messages": {
+                List<Object> res = new ArrayList<>();
+                for (MessageClient m : b.messages(jeton)) {
+                    res.add(message(m));
+                }
+                return res;
+            }
+            case "POST /messages/lus":
+                b.marquerMessagesLus(jeton);
+                return Json.objet("ok", true, "messagesNonLus", 0);
+            case "GET /composantes":
+                return composantes(b.composantes(jeton));
             default:
                 throw new ErreurHttp(404, "Route inconnue : " + route);
+        }
+    }
+
+    // ------------------------------------------------------------------ administration
+
+    /**
+     * Routes d'administration. La session administrateur est celle de l'administration
+     * (jeton distinct de ceux des clients, transmis de la même façon : en-tête
+     * {@code Authorization: Bearer}) ; un jeton client y est refusé.
+     */
+    private Object traiterAdmin(String route, Map<String, String> p, HttpExchange ex)
+            throws ErreurHttp, BourseException, RemoteException {
+        AdministrationService a = administration;
+        if (a == null) {
+            throw new ErreurHttp(503, "Administration indisponible sur ce serveur.");
+        }
+        if (route.equals("POST /admin/connexion")) {
+            String cle = adresse(ex);
+            long reste = freinsAdmin.resteBlocage(cle);
+            if (reste > 0) {
+                throw new ErreurHttp(429, "Trop de tentatives : réessayez dans " + Freins.duree(reste) + ".");
+            }
+            String motDePasse = p.getOrDefault("motDePasse", "");
+            if (motDePasse.isEmpty() || motDePasse.length() > 200) {
+                freinsAdmin.echec(cle);
+                throw new ErreurHttp(400, "Mot de passe administrateur incorrect.");
+            }
+            String jeton;
+            try {
+                jeton = a instanceof bourse.serveur.Administration adm
+                        ? adm.connecterDepuis(motDePasse, "web " + cle) : a.connecter(motDePasse);
+            } catch (BourseException e) {
+                freinsAdmin.echec(cle);
+                throw e;
+            }
+            freinsAdmin.succes(cle);
+            System.out.println("[Web] Connexion administrateur depuis " + cle);
+            return Json.objet("jeton", jeton, "date", date(a.calendrier()));
+        }
+        String jeton = jeton(ex, p);
+        if (jeton == null || jeton.isEmpty()) {
+            throw new ErreurHttp(401, "Session administrateur expirée : reconnectez-vous.");
+        }
+        try {
+            switch (route) {
+                case "POST /admin/deconnexion":
+                    a.deconnecter(jeton);
+                    return Json.objet("ok", true);
+                case "GET /admin/comptes": {
+                    List<Object> res = new ArrayList<>();
+                    for (ResumeCompte r : a.comptes(jeton)) {
+                        res.add(resume(r));
+                    }
+                    ParametresGestion g = a.parametres(jeton);
+                    return Json.objet("comptes", res, "joursDecouvertMax", g.joursDecouvertMax(),
+                            "date", date(a.calendrier()));
+                }
+                case "POST /admin/fermer-negatifs":
+                    return Json.objet("fermes", a.fermerComptesNegatifs(jeton));
+                case "POST /admin/fermer":
+                    return Json.objet("message", a.fermerCompte(jeton, texte(p.get("banque"), 40),
+                            texte(p.get("identifiant"), 64)));
+                case "GET /admin/parametres":
+                    return parametres(a.parametres(jeton));
+                case "POST /admin/parametres": {
+                    ParametresGestion actuel = a.parametres(jeton);
+                    ParametresGestion nouveau = new ParametresGestion(
+                            p.containsKey("joursDecouvertMax") ? jours(p.get("joursDecouvertMax")) : actuel.joursDecouvertMax(),
+                            p.containsKey("joursInactivite") ? jours(p.get("joursInactivite")) : actuel.joursInactivite(),
+                            p.containsKey("seuilInactivite") ? montant(p.get("seuilInactivite")) : actuel.seuilInactivite());
+                    a.modifierParametres(jeton, nouveau);
+                    return parametres(a.parametres(jeton));
+                }
+                case "GET /admin/robots": {
+                    List<Object> res = new ArrayList<>();
+                    for (InfoRobot r : a.robots(jeton)) {
+                        res.add(Json.objet("nom", r.nom(), "strategie", r.strategie(), "description", r.description(),
+                                "actif", r.actif(), "valeur", r.valeur(), "ordres", r.ordres(),
+                                "dernierOrdre", r.dernierOrdre()));
+                    }
+                    return res;
+                }
+                case "POST /admin/robot":
+                    a.activerRobot(jeton, texte(p.get("nom"), 80), vrai(p.get("actif")));
+                    return Json.objet("ok", true);
+                case "GET /admin/journal": {
+                    List<Object> res = new ArrayList<>();
+                    for (TraceRequete t : a.journal(jeton)) {
+                        // Jamais le jeton de session : seulement les champs utiles de l'en-tête.
+                        res.add(Json.objet("banque", t.banque(),
+                                "type", t.entete() == null || t.entete().type() == null ? "" : t.entete().type().name(),
+                                "numero", t.entete() == null ? 0 : t.entete().numero(),
+                                "emetteur", t.entete() == null ? "" : t.entete().emetteur(),
+                                "horodatage", t.entete() == null ? 0 : t.entete().horodatage(),
+                                "statut", t.statut() == null ? "" : t.statut().name(),
+                                "message", t.message(), "dureeMicros", t.dureeMicros()));
+                    }
+                    return res;
+                }
+                case "GET /admin/espace": {
+                    List<Object> res = new ArrayList<>();
+                    new java.util.TreeMap<>(a.espace(jeton)).forEach((type, n) -> res.add(Json.objet("type", type, "nombre", n)));
+                    return res;
+                }
+                case "GET /admin/calendrier":
+                    a.parametres(jeton); // vérifie la session
+                    return date(a.calendrier());
+                default:
+                    throw new ErreurHttp(404, "Route inconnue : " + route);
+            }
+        } catch (SessionExpiree e) {
+            throw new ErreurHttp(401, "Session administrateur expirée : reconnectez-vous.");
         }
     }
 
@@ -395,6 +580,29 @@ public final class ServeurWeb {
         }
     }
 
+    private static int jours(String s) throws ErreurHttp {
+        try {
+            return Integer.parseInt(s == null ? "" : s.trim());
+        } catch (NumberFormatException e) {
+            throw new ErreurHttp(400, "Nombre de jours invalide.");
+        }
+    }
+
+    /** Case à cocher ou interrupteur d'un formulaire. */
+    private static boolean vrai(String s) {
+        return s != null && (s.equalsIgnoreCase("true") || s.equalsIgnoreCase("oui") || s.equalsIgnoreCase("on")
+                || s.equals("1"));
+    }
+
+    /** Texte saisi, nettoyé et borné (les contrôles complets restent ceux de la banque). */
+    private static String texte(String s, int max) throws ErreurHttp {
+        String t = s == null ? "" : s.trim();
+        if (t.length() > max) {
+            throw new ErreurHttp(400, "Texte trop long (" + max + " caractères au plus).");
+        }
+        return t;
+    }
+
     // ------------------------------------------------------------------ flux en direct (SSE)
 
     /**
@@ -414,11 +622,22 @@ public final class ServeurWeb {
             }
             pousser(file, evenement("cours", titres(titres)));
         };
-        ObservateurCompte compte = etat -> {
-            if (ferme.get()) {
-                throw new RemoteException("flux fermé");
+        ObservateurCompte compte = new ObservateurCompte() {
+            @Override
+            public void compteMisAJour(EtatCompte etat) throws RemoteException {
+                if (ferme.get()) {
+                    throw new RemoteException("flux fermé");
+                }
+                pousser(file, evenement("compte", compte(etat)));
             }
-            pousser(file, evenement("compte", compte(etat)));
+
+            @Override
+            public void messageRecu(MessageClient m) throws RemoteException {
+                if (ferme.get()) {
+                    throw new RemoteException("flux fermé");
+                }
+                pousser(file, evenement("message", message(m)));
+            }
         };
         ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
         ex.getResponseHeaders().set("Cache-Control", "no-cache");
@@ -493,9 +712,86 @@ public final class ServeurWeb {
         for (OrdreEnAttente o : e.ordres()) {
             ordres.add(ordre(o));
         }
-        return Json.objet("titulaire", e.titulaire(), "etablissement", e.etablissement(),
+        List<Object> engagements = new ArrayList<>();
+        if (e.engagements() != null) {
+            for (EngagementTerme t : e.engagements()) {
+                engagements.add(engagement(t));
+            }
+        }
+        Map<String, Object> res = Json.objet("titulaire", e.titulaire(), "etablissement", e.etablissement(),
                 "liquidites", e.liquidites(), "valeurTitres", e.valeurTitres(), "valeurTotale", e.valeurTotale(),
                 "plusValue", plusValue, "portefeuilles", pfs, "ordres", ordres);
+        res.put("decouvertAutorise", e.decouvertAutorise());
+        res.put("disponible", e.engagements() == null ? e.liquidites() + e.decouvertAutorise() : e.disponible());
+        res.put("engagements", engagements);
+        res.put("soldeEngagements", e.engagements() == null ? 0.0 : e.soldeEngagements());
+        res.put("profil", e.profil() == null ? null : profil(e.profil()));
+        res.put("messagesNonLus", e.messagesNonLus());
+        res.put("joursDebiteur", e.joursDebiteur());
+        res.put("date", e.date() == null ? null : date(e.date()));
+        return res;
+    }
+
+    private static Object engagement(EngagementTerme t) {
+        return Json.objet("id", t.id(), "sens", t.sens().name(), "code", t.code(), "quantite", t.quantite(),
+                "prix", t.prix(), "frais", t.frais(), "montant", t.montant(), "portefeuille", t.portefeuille(),
+                "dateSimulee", t.dateSimulee(), "echeance", t.echeance(), "echeanceLibelle", t.echeanceLibelle(),
+                "description", t.description());
+    }
+
+    private static Object profil(ProfilGestion g) {
+        return Json.objet("decouvertAutorise", g.decouvertAutorise(), "virementAutomatique", g.virementAutomatique(),
+                "seuilBas", g.seuilBas(), "montantCible", g.montantCible(), "portefeuilleSource", g.portefeuilleSource());
+    }
+
+    private static Object date(DateSimulee d) {
+        if (d == null) {
+            return null;
+        }
+        return Json.objet("pas", d.pas(), "date", d.date().toString(), "libelle", d.libelle(), "mois", d.mois(),
+                "finDeMois", d.finDeMois());
+    }
+
+    private static Object message(MessageClient m) {
+        return Json.objet("id", m.id(), "nature", m.nature().name(), "libelle", m.nature().libelle(),
+                "titre", m.titre(), "texte", m.texte(), "date", m.dateSimulee(),
+                "horodatage", m.date() == null ? null : m.date().toString(), "lu", m.lu());
+    }
+
+    private static List<Object> operations(List<Operation> ops) {
+        List<Object> res = new ArrayList<>();
+        for (Operation o : ops) {
+            res.add(Json.objet("date", o.date().toString(), "libelle", o.libelle(), "montant", o.montant()));
+        }
+        return res;
+    }
+
+    private static Object composantes(Composantes c) {
+        List<Object> lignes = new ArrayList<>();
+        for (Composante l : c.lignes()) {
+            lignes.add(Json.objet("portefeuille", l.portefeuille(), "code", l.code(), "libelle", l.libelle(),
+                    "type", l.type().libelle(), "quantite", l.quantite(), "cours", l.cours()));
+        }
+        List<Object> influences = new ArrayList<>();
+        for (InfluenceInfo i : c.influences()) {
+            influences.add(Json.objet("pas", i.pas(), "date", i.date(), "porteur", i.porteur(), "code", i.code(),
+                    "sens", i.sens().name(), "quantite", i.quantite(), "coursAvant", i.coursAvant(),
+                    "coursApres", i.coursApres(), "variation", i.variationPourcent()));
+        }
+        return Json.objet("pasFin", c.pasFin(), "lignes", lignes, "influences", influences);
+    }
+
+    private static Object resume(ResumeCompte r) {
+        return Json.objet("banque", r.banque(), "identifiant", r.identifiant(), "titulaire", r.titulaire(),
+                "liquidites", r.liquidites(), "valeurTotale", r.valeurTotale(), "decouvertAutorise", r.decouvertAutorise(),
+                "positions", r.positions(), "engagements", r.engagements(), "joursDebiteur", r.joursDebiteur(),
+                "joursInactivite", r.joursInactivite(), "fermable", r.fermable(), "clos", r.clos(),
+                "cloture", r.cloture());
+    }
+
+    private static Object parametres(ParametresGestion g) {
+        return Json.objet("joursDecouvertMax", g.joursDecouvertMax(), "joursInactivite", g.joursInactivite(),
+                "seuilInactivite", g.seuilInactivite());
     }
 
     private static Object ordre(OrdreEnAttente o) {

@@ -36,4 +36,13 @@ public interface BourseService extends Remote {
     void abonner(ObservateurCours observateur) throws RemoteException;
 
     void desabonner(ObservateurCours observateur) throws RemoteException;
+
+    /** Dernières interventions des gros porteurs (les plus anciennes d'abord). */
+    List<InfluenceInfo> influences() throws RemoteException;
+
+    /** Stratégies automatiques proposées aux gros porteurs. */
+    List<InfoStrategie> strategies() throws RemoteException;
+
+    /** Jour de bourse simulé. */
+    DateSimulee calendrier() throws RemoteException;
 }

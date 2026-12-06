@@ -1,9 +1,14 @@
 package bourse.serveur;
 
+import bourse.commun.AdministrationService;
 import bourse.commun.BanqueService;
 import bourse.commun.BourseException;
 import bourse.commun.BourseService;
 import bourse.commun.Sens;
+import bourse.espace.EspaceService;
+import bourse.espace.EspaceTuples;
+import bourse.porteur.ActiviteGrosPorteur;
+import bourse.porteur.strategie.Strategies;
 import bourse.reseau.Decouverte;
 import bourse.reseau.Reseau;
 import bourse.web.ServeurWeb;
@@ -113,21 +118,68 @@ public class ServeurBourse {
 
         // Une « année » = 60 pas : les coupons tombent toutes les 2 minutes avec la période par défaut.
         // Tous les objets partagent le port du registre : une seule règle de pare-feu côté serveur.
-        Marche marche = new Marche(periode, 60, port);
+        // Un pas de cotation = un jour de bourse ; les coupons tombent une fois par an (252 jours).
+        // Tous les objets partagent le port du registre : une seule règle de pare-feu côté serveur.
+        Marche marche = new Marche(periode, Calendrier.JOURS_PAR_AN, port);
         creerTitres(marche);
+        EspaceTuples espace = new EspaceTuples(port);
+        marche.utiliserEspace(espace);
         Banque alpha = new Banque("BanqueAlpha", marche, 0.0020, 1.50, port);
         Banque nord = new Banque("CreditNord", marche, 0.0035, 1.00, port);
+        alpha.accorderDecouvertMaximum(5_000);
+        nord.accorderDecouvertMaximum(2_000);
+        List<Banque> banques = List.of(alpha, nord);
+        Banque.relier(banques);
+        Reglages reglages = new Reglages();
+        for (Banque b : banques) {
+            b.utiliser(reglages);
+        }
 
-        Persistance base = ouvrirBase(marche, alpha, nord);
+        Persistance base = ouvrirBase(marche, alpha, nord, reglages);
+
+        // Gros porteurs automatiques : une activité par gros porteur, ordres passés par l'espace.
+        List<ActiviteGrosPorteur> robots = new java.util.ArrayList<>();
+        if (!"non".equalsIgnoreCase(System.getProperty("cotalis.robots", "oui"))) {
+            long rythme = Math.max(1_500, periode);
+            Object[][] definitions = {
+                    {"Fonds Titan", "Accumulation / distribution", 30_000_000.0},
+                    {"Momentum Capital", "Suiveur de tendance", 15_000_000.0},
+                    {"Arbitrage Sud", "Contrarien", 10_000_000.0}};
+            for (Object[] d : definitions) {
+                String nomRobot = (String) d[0];
+                double capital = (Double) d[2];
+                robots.add(new ActiviteGrosPorteur(nomRobot, Strategies.creer((String) d[1]), espace, marche,
+                        () -> marche.ouvrirSessionRobot(nomRobot, capital), rythme));
+            }
+        }
+        String motDePasseAdmin = System.getProperty("cotalis.admin.motDePasse");
+        if (motDePasseAdmin == null || motDePasseAdmin.isBlank()) {
+            motDePasseAdmin = Administration.motDePasseAleatoire();
+        }
+        ServeurBourse.motDePasseAdmin = motDePasseAdmin;
+        Administration admin = new Administration(banques, marche, reglages, robots, motDePasseAdmin, port);
 
         registre.rebind(BourseService.NOM_REGISTRE, marche);
         registre.rebind(BanqueService.PREFIXE_REGISTRE + alpha.getNom(), alpha);
         registre.rebind(BanqueService.PREFIXE_REGISTRE + nord.getNom(), nord);
+        registre.rebind(AdministrationService.NOM_REGISTRE, admin);
+        if ("oui".equalsIgnoreCase(System.getProperty("cotalis.espace.distant", "non"))) {
+            // Participants répartis sur d'autres machines : à réserver à un réseau de confiance.
+            registre.rebind(EspaceService.NOM_REGISTRE, espace);
+            System.out.println("[Espace] Espace de tuples publié dans le registre RMI (« Espace »).");
+        }
         marche.demarrer();
+        for (Banque b : banques) {
+            b.demarrerGestionnaire(espace);
+        }
+        for (ActiviteGrosPorteur r : robots) {
+            r.demarrer(true);
+        }
 
         ServeurWeb web = null;
         try {
             web = ServeurWeb.demarrer(portWeb, marche, List.of(alpha, nord));
+            web.utiliserAdministration(admin);
             adresseWeb = "http://" + hote + ":" + web.port();
         } catch (java.io.IOException e) {
             System.out.printf("[Web] Port %d indisponible : interface web désactivée (%s)%n", portWeb, e.getMessage());
@@ -139,7 +191,10 @@ public class ServeurBourse {
 
         ServeurWeb webFinal = web;
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            robots.forEach(ActiviteGrosPorteur::arreter);
+            banques.forEach(Banque::arreter);
             marche.arreter();
+            espace.arreter();
             if (webFinal != null) {
                 webFinal.arreter();
             }
@@ -157,6 +212,12 @@ public class ServeurBourse {
                 ? "Découverte automatique active : les postes du réseau trouvent ce serveur sans saisir d'adresse."
                 : "Découverte automatique indisponible (port " + Reseau.PORT_DECOUVERTE + " déjà pris).");
         System.out.println("Comptes de démonstration : alice/alice et bob/bob (BanqueAlpha), claire/claire (CreditNord)");
+        System.out.println("Activités : horloge, " + marche.titres().size() + " gestionnaires de valeur, "
+                + banques.size() + " gestionnaires de banque" + (robots.isEmpty() ? "" : ", gros porteurs "
+                + ActiviteGrosPorteur.resume(robots)) + " — coordonnés par l'espace de tuples.");
+        System.out.println("Administration : mot de passe « " + motDePasseAdmin + " »"
+                + (System.getProperty("cotalis.admin.motDePasse") == null ? " (tiré au hasard ; -Dcotalis.admin.motDePasse=... pour le fixer)" : ""));
+        System.out.println("Jour de bourse simulé : " + marche.calendrier().libelle());
         return marche;
     }
 
@@ -199,7 +260,8 @@ public class ServeurBourse {
      * au premier démarrage), puis branche l'enregistrement continu. En cas d'échec,
      * le serveur fonctionne en mémoire.
      */
-    private static Persistance ouvrirBase(Marche marche, Banque alpha, Banque nord) throws BourseException {
+    private static Persistance ouvrirBase(Marche marche, Banque alpha, Banque nord, Reglages reglages)
+            throws BourseException {
         Persistance base;
         try {
             base = Persistance.fichier(dossierDonnees());
@@ -213,6 +275,8 @@ public class ServeurBourse {
             int titres = base.restaurerMarche(marche);
             int clients = base.restaurerBanque(alpha) + base.restaurerBanque(nord);
             int porteurs = base.restaurerGrosPorteurs(marche);
+            base.restaurerInfluences(marche);
+            base.restaurerParametres(reglages);
             marche.utiliser(base);
             alpha.utiliser(base);
             nord.utiliser(base);
@@ -229,19 +293,25 @@ public class ServeurBourse {
         return base;
     }
 
-    private static void creerTitres(Marche m) {
-        // Sociétés et émetteurs fictifs.
-        m.ajouterTitre(new Action("NEXA", "Nexa Technologies", 132.40, 0.006, 150_000));
-        m.ajouterTitre(new Action("BORE", "Énergies Boréales", 41.80, 0.005, 400_000));
-        m.ajouterTitre(new Action("DELT", "Delta Aéronautique", 86.10, 0.007, 120_000));
-        m.ajouterTitre(new Action("AGRO", "Agro Vallée", 27.35, 0.004, 300_000));
-        m.ajouterTitre(new Action("LUME", "Laboratoires Lumen", 64.90, 0.008, 100_000));
-        m.ajouterTitre(new Action("ORIO", "Moteurs Orion", 18.20, 0.010, 250_000));
+    /** Titres du catalogue (celui du dossier des données s'il existe, sinon celui de l'application). */
+    private static void creerTitres(Marche m) throws java.io.IOException {
+        List<Titre> titres;
+        try {
+            titres = Catalogue.charger(dossierDonnees());
+        } catch (java.io.IOException | RuntimeException e) {
+            System.out.println("[Marché] Catalogue local illisible (" + e.getMessage() + ") : catalogue de l'application.");
+            titres = Catalogue.charger(null);
+        }
+        for (Titre t : titres) {
+            m.ajouterTitre(t);
+        }
+    }
 
-        m.ajouterTitre(new Obligation("ET10", "Emprunt d'État 10 ans 2,75 %", 1000, 0.0275, 10, 0.030, 40_000));
-        m.ajouterTitre(new Obligation("ET30", "Emprunt d'État 30 ans 3,25 %", 1000, 0.0325, 30, 0.034, 25_000));
-        m.ajouterTitre(new Obligation("NEX5", "Nexa Technologies 5 ans 4 %", 1000, 0.0400, 5, 0.042, 10_000));
-        m.ajouterTitre(new Obligation("ORI7", "Moteurs Orion 7 ans 6,5 %", 1000, 0.0650, 7, 0.070, 6_000));
+    /** Mot de passe de l'administration du dernier serveur démarré dans cette JVM. */
+    private static volatile String motDePasseAdmin;
+
+    public static String motDePasseAdmin() {
+        return motDePasseAdmin;
     }
 
     private static void creerClients(Banque alpha, Banque nord) throws BourseException {
@@ -253,6 +323,9 @@ public class ServeurBourse {
         Client bob = alpha.ouvrirCompte("bob", "Bob Durand", "bob", 20_000);
         synchronized (bob) {
             bob.creerPortefeuille("PEA");
+            // Gestion différenciée de démonstration : découvert de 2 000 €, et vente automatique de
+            // titres du PEA si les liquidités passent sous 2 000 € (pour remonter à 5 000 €).
+            bob.definirProfil(2_000_00, true, 2_000_00, 5_000_00, "PEA");
             bob.enregistrer();
         }
         alpha.ordre(bob, "PEA", "DELT", Sens.ACHAT, 80);

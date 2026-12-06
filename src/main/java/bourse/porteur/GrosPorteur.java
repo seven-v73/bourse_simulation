@@ -10,6 +10,10 @@ import bourse.commun.InfoTitre;
 import bourse.commun.PositionInfo;
 import bourse.commun.Sens;
 import bourse.commun.TypeTitre;
+import bourse.porteur.strategie.Contexte;
+import bourse.porteur.strategie.Decision;
+import bourse.porteur.strategie.Strategie;
+import bourse.porteur.strategie.Strategies;
 
 import java.rmi.RemoteException;
 import java.util.List;
@@ -23,7 +27,7 @@ import java.util.function.Consumer;
  * passe des ordres massifs qui font bouger les cours, ce qui se répercute sur la
  * valorisation des portefeuilles de tous les clients des banques.
  *
- * <pre>java bourse.porteur.GrosPorteur [nom] [capital] [auto|manuel] [hôte] [port]</pre>
+ * <pre>java bourse.porteur.GrosPorteur [nom] [capital] [auto|manuel|nom de stratégie] [hôte] [port]</pre>
  *
  * <p>Le mot de passe du compte est demandé au lancement (ou lu dans la variable
  * d'environnement {@code COTALIS_MOT_DE_PASSE}, pour les scripts).</p>
@@ -70,8 +74,11 @@ public class GrosPorteur {
         System.out.printf("Gros porteur « %s » connecté au marché (%s).%n", nom, mode);
         if (mode.equalsIgnoreCase("manuel")) {
             porteur.modeManuel();
-        } else {
+        } else if (mode.equalsIgnoreCase("auto")) {
             porteur.modeAutomatique();
+        } else {
+            // Nom d'une stratégie du registre : « Suiveur de tendance », « Contrarien »...
+            porteur.executerStrategie(Strategies.creer(mode), System.out::println, () -> true);
         }
     }
 
@@ -104,6 +111,39 @@ public class GrosPorteur {
         while (continuer.getAsBoolean()) {
             try {
                 cycle(journal, continuer);
+            } catch (BourseException e) {
+                journal.accept("Ordre refusé : " + e.getMessage());
+                pause(3000, continuer);
+            } catch (RemoteException e) {
+                journal.accept("Marché injoignable : " + e.getMessage());
+                pause(5000, continuer);
+            }
+        }
+        journal.accept(">>> Stratégie automatique arrêtée.");
+    }
+
+    /**
+     * Applique une stratégie du registre ({@link Strategies}) à chaque tour, tant que
+     * {@code continuer} renvoie vrai : la stratégie voit les cours, leur historique et le
+     * compte, et rend des décisions d'achat ou de vente exécutées aussitôt sur le marché.
+     */
+    public void executerStrategie(Strategie strategie, Consumer<String> journal, BooleanSupplier continuer)
+            throws InterruptedException {
+        journal.accept(">>> Stratégie « " + strategie.nom() + " » : " + strategie.description());
+        while (continuer.getAsBoolean()) {
+            try {
+                Contexte ctx = new Contexte(bourse.listerTitres(), bourse.historiques(),
+                        bourse.compteGrosPorteur(jeton), alea);
+                List<Decision> decisions = strategie.decider(ctx);
+                for (Decision d : decisions) {
+                    journal.accept("  " + Affichage.executionSimple(
+                            bourse.ordreGrosPorteur(jeton, d.code(), d.sens(), d.quantite())) + " — " + d.motif());
+                }
+                if (!decisions.isEmpty()) {
+                    journal.accept(String.format(">>> Valeur totale %s",
+                            Affichage.euros(bourse.compteGrosPorteur(jeton).valeurTotale())));
+                }
+                pause(2000 + alea.nextInt(1500), continuer);
             } catch (BourseException e) {
                 journal.accept("Ordre refusé : " + e.getMessage());
                 pause(3000, continuer);

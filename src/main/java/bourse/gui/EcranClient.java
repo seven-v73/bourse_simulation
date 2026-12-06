@@ -66,6 +66,12 @@ final class EcranClient extends Ecran {
         deconnecter("Session expirée", message + " Reconnectez-vous pour continuer.", true);
     }
 
+    /** Le client a clôturé son compte : fin de session, puis retour à l'accueil de l'application. */
+    void compteCloture(String message) {
+        deconnecter("Compte clôturé", message, false);
+        app.aller("accueil");
+    }
+
     private void deconnecter(String titre, String message, boolean erreur) {
         if (session == null) {
             return;

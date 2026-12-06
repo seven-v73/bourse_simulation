@@ -6,6 +6,7 @@ rem
 rem    lancer.bat                        lanceur graphique (double-clic possible)
 rem    lancer.bat --distant HOTE [PORT]  lanceur graphique relie a un serveur precis
 rem    lancer.bat serveur [PORT] [HOTE ou auto] [PERIODE_MS] [PORT_WEB]   serveur seul
+rem    lancer.bat local [DUREE_S] [PERIODE_MS] [CLIENTS]   simulation locale multi-activites
 rem    lancer.bat reinitialiser          efface la base de donnees (donnees\)
 rem    lancer.bat paquet                 application autonome, Java inclus (dist\)
 rem
@@ -48,13 +49,14 @@ if /i "%~1"=="aide" goto outil
 if errorlevel 1 goto echec
 
 if /i "%~1"=="serveur" goto serveur
+if /i "%~1"=="local" goto serveur
 
 rem Interface graphique : sans fenetre de console.
 start "Cotalis" "%JAVAW%" %OPTIONS% -jar bourse.jar %*
 exit /b 0
 
 :serveur
-rem Serveur seul : reste dans cette console (Ctrl+C pour arreter).
+rem Serveur seul ou simulation locale : reste dans cette console (Ctrl+C pour arreter).
 "%JAVA%" %OPTIONS% -jar bourse.jar %*
 exit /b %errorlevel%
 
